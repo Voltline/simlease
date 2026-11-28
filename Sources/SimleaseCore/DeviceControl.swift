@@ -91,6 +91,9 @@ public struct DevicectlClient: PhysicalDeviceProvider {
     }
 
     /// Parses `devicectl list devices --json-output`; keeps only physical devices.
+    ///
+    /// Reads the structured `hardwareProperties` / `deviceProperties` / `connectionProperties`
+    /// and falls back to the older (deprecated) `properties` block.
     public static func parse(_ data: Data) throws -> [PhysicalDevice] {
         guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let result = root["result"] as? [String: Any],
@@ -99,19 +102,28 @@ public struct DevicectlClient: PhysicalDeviceProvider {
         }
         var out: [PhysicalDevice] = []
         for d in devices {
-            let props = d["properties"] as? [String: Any] ?? [:]
-            let hw = props["hardware"] as? [String: Any] ?? [:]
-            guard (hw["fidelity"] as? String) == "physical", let udid = hw["udid"] as? String else { continue }
-            let state = props["state"] as? [String: Any] ?? [:]
-            let conn = props["connection"] as? [String: Any] ?? [:]
-            let sw = props["software"] as? [String: Any] ?? [:]
-            let version = (sw["osVersionNumber"] as? [String: Any])?["stringValue"] as? String ?? ""
-            out.append(PhysicalDevice(udid: udid,
-                                      name: state["name"] as? String ?? udid,
-                                      model: hw["marketingName"] as? String ?? "",
-                                      platform: hw["osPlatform"] as? String ?? "",
-                                      osVersion: version,
-                                      connectionState: conn["state"] as? String ?? ""))
+            let legacy = d["properties"] as? [String: Any] ?? [:]
+            let oldHW = legacy["hardware"] as? [String: Any] ?? [:]
+            let oldConn = legacy["connection"] as? [String: Any] ?? [:]
+            let oldState = legacy["state"] as? [String: Any] ?? [:]
+            let oldSW = legacy["software"] as? [String: Any] ?? [:]
+            let hw = d["hardwareProperties"] as? [String: Any] ?? [:]
+            let dev = d["deviceProperties"] as? [String: Any] ?? [:]
+            let conn = d["connectionProperties"] as? [String: Any] ?? [:]
+
+            let reality = hw["reality"] as? String ?? oldHW["fidelity"] as? String
+            guard reality == "physical", let udid = hw["udid"] as? String ?? oldHW["udid"] as? String else { continue }
+            let version = dev["osVersionNumber"] as? String
+                ?? (oldSW["osVersionNumber"] as? [String: Any])?["stringValue"] as? String ?? ""
+            out.append(PhysicalDevice(
+                udid: udid,
+                name: dev["name"] as? String ?? oldState["name"] as? String ?? udid,
+                model: hw["marketingName"] as? String ?? oldHW["marketingName"] as? String ?? "",
+                platform: hw["platform"] as? String ?? oldHW["osPlatform"] as? String ?? "",
+                osVersion: version,
+                tunnelState: conn["tunnelState"] as? String ?? oldConn["state"] as? String ?? "",
+                pairingState: conn["pairingState"] as? String ?? oldConn["pairingState"] as? String ?? "",
+                ddiServicesAvailable: dev["ddiServicesAvailable"] as? Bool))
         }
         return out
     }

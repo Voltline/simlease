@@ -235,18 +235,46 @@ public struct PhysicalDevice: Equatable, Sendable {
     public var platform: String
     /// e.g. "27.3"
     public var osVersion: String
-    /// devicectl connection state, e.g. "connected".
-    public var connectionState: String
+    /// devicectl `connectionProperties.tunnelState`: "connected", "connecting", "disconnected", "unavailable".
+    /// A paired device on Wi-Fi without an active tunnel is "disconnected" but still usable:
+    /// Xcode and devicectl open the tunnel on demand.
+    public var tunnelState: String
+    /// devicectl `connectionProperties.pairingState`: "paired", "unpaired", …
+    public var pairingState: String
+    /// devicectl `deviceProperties.ddiServicesAvailable`; usually true only while the tunnel is up.
+    public var ddiServicesAvailable: Bool?
 
-    public var isConnected: Bool { connectionState == "connected" }
-
-    public init(udid: String, name: String, model: String, platform: String, osVersion: String, connectionState: String) {
+    public init(udid: String, name: String, model: String, platform: String, osVersion: String,
+                tunnelState: String, pairingState: String = "paired", ddiServicesAvailable: Bool? = nil) {
         self.udid = udid
         self.name = name
         self.model = model
         self.platform = platform
         self.osVersion = osVersion
-        self.connectionState = connectionState
+        self.tunnelState = tunnelState
+        self.pairingState = pairingState
+        self.ddiServicesAvailable = ddiServicesAvailable
+    }
+
+    var isPaired: Bool { pairingState.lowercased() == "paired" }
+
+    /// The tunnel is up (USB or network).
+    public var isConnected: Bool { tunnelState.lowercased() == "connected" }
+
+    /// Paired and reachable, whether or not a tunnel is open right now.
+    public var isAvailable: Bool {
+        guard isPaired else { return false }
+        return ["connected", "connecting", "disconnected"].contains(tunnelState.lowercased())
+    }
+
+    /// The state as `devicectl list devices` prints it: "connected", "available (paired)", "unavailable", …
+    public var displayState: String {
+        switch tunnelState.lowercased() {
+        case "connected", "connecting": return tunnelState.lowercased()
+        case "disconnected": return isPaired ? "available (paired)" : "available (\(pairingState.isEmpty ? "unpaired" : pairingState))"
+        case "": return "unknown"
+        default: return tunnelState
+        }
     }
 }
 

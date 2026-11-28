@@ -238,9 +238,9 @@ final class SimleaseTests: XCTestCase {
 
     func testPhysicalDeviceLeaseDoesNotBoot() throws {
         let phone = PhysicalDevice(udid: "00008000-X", name: "My iPhone", model: "iPhone 16 Pro Max",
-                                   platform: "iOS", osVersion: "27.3", connectionState: "connected")
+                                   platform: "iOS", osVersion: "27.3", tunnelState: "connected")
         let watch = PhysicalDevice(udid: "W", name: "Watch", model: "Apple Watch", platform: "watchOS",
-                                   osVersion: "13.0", connectionState: "connected")
+                                   osVersion: "13.0", tunnelState: "connected")
         let e = engine([], physical: [watch, phone])
         let l = try e.acquire(AcquireRequest(agent: "a", kind: .device))
         XCTAssertEqual(l.udid, "00008000-X")
@@ -249,6 +249,41 @@ final class SimleaseTests: XCTestCase {
         XCTAssertThrowsError(try e.acquire(AcquireRequest(agent: "b", model: "iPhone 16 Pro Max", kind: .device))) { err in
             guard case .noDeviceAvailable = err as? SimleaseError else { return XCTFail("\(err)") }
         }
+    }
+
+    func testWiFiDeviceCanBeLeasedAndConnectedIsPreferred() throws {
+        let wifi = PhysicalDevice(udid: "WIFI", name: "Wi-Fi phone", model: "iPhone 13 Pro", platform: "iOS",
+                                  osVersion: "27.2", tunnelState: "disconnected")
+        let usb = PhysicalDevice(udid: "USB", name: "Cabled phone", model: "iPhone 16 Pro Max", platform: "iOS",
+                                 osVersion: "27.3", tunnelState: "connected")
+        let away = PhysicalDevice(udid: "AWAY", name: "Away phone", model: "iPhone 12", platform: "iOS",
+                                  osVersion: "26.0", tunnelState: "unavailable")
+        let unpaired = PhysicalDevice(udid: "NEW", name: "New phone", model: "iPhone 15", platform: "iOS",
+                                      osVersion: "27.0", tunnelState: "disconnected", pairingState: "unpaired")
+        let e = engine([], physical: [wifi, away, unpaired, usb])
+        XCTAssertEqual(try e.acquire(AcquireRequest(agent: "a", kind: .device)).udid, "USB", "connected first")
+        XCTAssertEqual(try e.acquire(AcquireRequest(agent: "b", kind: .device)).udid, "WIFI", "then Wi-Fi")
+        XCTAssertThrowsError(try e.acquire(AcquireRequest(agent: "c", kind: .device))) { err in
+            guard case .noDeviceAvailable = err as? SimleaseError else { return XCTFail("\(err)") }
+        }
+        XCTAssertThrowsError(try e.acquire(AcquireRequest(agent: "c", model: "iPhone 12", kind: .device)))
+    }
+
+    func testPhysicalDeviceStates() {
+        func dev(_ tunnel: String, _ pairing: String = "paired") -> PhysicalDevice {
+            PhysicalDevice(udid: "U", name: "n", model: "m", platform: "iOS", osVersion: "1",
+                           tunnelState: tunnel, pairingState: pairing)
+        }
+        XCTAssertEqual(dev("connected").displayState, "connected")
+        XCTAssertTrue(dev("connected").isAvailable)
+        XCTAssertEqual(dev("disconnected").displayState, "available (paired)")
+        XCTAssertTrue(dev("disconnected").isAvailable)
+        XCTAssertFalse(dev("disconnected").isConnected)
+        XCTAssertEqual(dev("unavailable").displayState, "unavailable")
+        XCTAssertFalse(dev("unavailable").isAvailable)
+        XCTAssertEqual(dev("disconnected", "unpaired").displayState, "available (unpaired)")
+        XCTAssertFalse(dev("disconnected", "unpaired").isAvailable)
+        XCTAssertFalse(dev("").isAvailable)
     }
 
     // MARK: concurrency
@@ -333,7 +368,47 @@ final class SimleaseTests: XCTestCase {
         XCTAssertEqual(d, [sim("A", "iPhone 18 Pro")])
     }
 
+    /// Trimmed from real `devicectl list devices --json-output` (Xcode 27): one Wi-Fi phone shown as
+    /// "available (paired)", one cabled phone, one simulator.
     func testParseDevicectl() throws {
+        let json = """
+        {"info": {"outcome": "success"}, "result": {"devices": [
+          {"identifier": "SIMID", "visibilityClass": "simulators",
+           "connectionProperties": {"pairingState": "paired", "transportType": "sameMachine", "tunnelState": "connected"},
+           "deviceProperties": {"name": "Some Sim", "osVersionNumber": "27.3"},
+           "hardwareProperties": {"reality": "simulated", "udid": "SIM", "platform": "iOS"},
+           "properties": {"hardware": {"fidelity": "simulated", "udid": "SIM"}}},
+          {"identifier": "F1D10695", "visibilityClass": "default",
+           "connectionProperties": {"authenticationType": "manualPairing", "pairingState": "paired",
+                                    "transportType": "localNetwork", "tunnelState": "disconnected"},
+           "deviceProperties": {"bootState": "booted", "ddiServicesAvailable": false, "name": "Wi-Fi Phone",
+                                "osVersionNumber": "27.2"},
+           "hardwareProperties": {"marketingName": "iPhone 16 Pro Max", "platform": "iOS", "reality": "physical",
+                                  "udid": "00008140-0001"},
+           "properties": {"connection": {"pairingState": "paired", "state": "disconnected"},
+                          "hardware": {"fidelity": "physical", "udid": "00008140-0001"}}},
+          {"identifier": "A2", "visibilityClass": "default",
+           "connectionProperties": {"pairingState": "paired", "transportType": "wired", "tunnelState": "connected"},
+           "deviceProperties": {"ddiServicesAvailable": true, "name": "Cabled Phone", "osVersionNumber": "27.3"},
+           "hardwareProperties": {"marketingName": "iPhone 13 Pro", "platform": "iOS", "reality": "physical",
+                                  "udid": "00008110-0002"}}
+        ]}}
+        """
+        let d = try DevicectlClient.parse(Data(json.utf8))
+        XCTAssertEqual(d, [
+            PhysicalDevice(udid: "00008140-0001", name: "Wi-Fi Phone", model: "iPhone 16 Pro Max", platform: "iOS",
+                           osVersion: "27.2", tunnelState: "disconnected", pairingState: "paired",
+                           ddiServicesAvailable: false),
+            PhysicalDevice(udid: "00008110-0002", name: "Cabled Phone", model: "iPhone 13 Pro", platform: "iOS",
+                           osVersion: "27.3", tunnelState: "connected", pairingState: "paired",
+                           ddiServicesAvailable: true),
+        ])
+        XCTAssertEqual(d.map(\.displayState), ["available (paired)", "connected"])
+        XCTAssertEqual(d.map(\.isAvailable), [true, true])
+    }
+
+    /// Older devicectl output with only the `properties` block.
+    func testParseDevicectlLegacyProperties() throws {
         let json = """
         {"info": {}, "result": {"devices": [
           {"identifier": "X", "properties": {"hardware": {"fidelity": "simulated", "udid": "SIM"}}},
@@ -341,11 +416,12 @@ final class SimleaseTests: XCTestCase {
             "hardware": {"fidelity": "physical", "udid": "00008000-0005", "marketingName": "iPhone 16 Pro Max", "osPlatform": "iOS"},
             "software": {"osVersionNumber": {"stringValue": "27.3"}},
             "state": {"name": "My Phone"},
-            "connection": {"state": "connected"}}}
+            "connection": {"state": "disconnected", "pairingState": "paired"}}}
         ]}}
         """
         let d = try DevicectlClient.parse(Data(json.utf8))
         XCTAssertEqual(d, [PhysicalDevice(udid: "00008000-0005", name: "My Phone", model: "iPhone 16 Pro Max",
-                                          platform: "iOS", osVersion: "27.3", connectionState: "connected")])
+                                          platform: "iOS", osVersion: "27.3", tunnelState: "disconnected")])
+        XCTAssertTrue(d[0].isAvailable)
     }
 }

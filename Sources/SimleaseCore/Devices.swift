@@ -110,14 +110,13 @@ extension Simlease {
                                        shutdownAt: lease == nil ? shutdownAt[d.udid] : nil))
             }
             for p in physicalDevices {
-                let cs = p.connectionState.lowercased()
-                let available = !(cs.contains("unavailable") || cs.contains("disconnected"))
+                let available = p.isAvailable
                 if !q.includeUnavailable && !available { continue }
                 if let model, normalize(p.model) != model && normalize(p.name) != model { continue }
                 if let runtime, normalize("\(p.platform) \(p.osVersion)") != runtime { continue }
                 let lease = leases[p.udid]
                 rows.append(DeviceInfo(kind: .device, udid: p.udid, name: p.name, model: p.model,
-                                       runtime: "\(p.platform) \(p.osVersion)", state: p.connectionState,
+                                       runtime: "\(p.platform) \(p.osVersion)", state: p.displayState,
                                        isAvailable: available, slim: nil, cost: nil,
                                        role: excluded.contains(p.udid.lowercased()) || excluded.contains(p.name.lowercased())
                                            ? .excluded : .normal,

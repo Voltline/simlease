@@ -88,7 +88,7 @@ Dates are ISO 8601 (UTC). Fields that are unknown or not applicable are omitted.
 - `role`: `template` and `excluded` are never handed out automatically; `clone` was made by simlease; `normal` is any other simulator.
 - `slim`: true = slimmed with simslim, false = stock, absent = unknown (counted as full cost).
 - `shutdownAt`: for an idle clone, when it will be shut down automatically.
-- For physical devices (`kind: "device"`), `state` is the devicectl connection state and `cost`/`slim` are absent.
+- For physical devices (`kind: "device"`), `cost`/`slim` are absent and `state` is the state `devicectl list devices` shows: `connected` (tunnel up, e.g. cabled), `available (paired)` (paired, reachable over Wi-Fi, tunnel opens on demand), or `unavailable` / `available (unpaired)` (`isAvailable: false`, only with `--all`).
 
 `simlease status --json`:
 
@@ -141,7 +141,7 @@ UDID=$(simlease acquire --agent claude --wait 15m) || {
 
 Long job: renew before the TTL runs out with `simlease renew "$UDID" --ttl 1h`.
 
-Physical device (lease registration only; you still install with `devicectl`/`xcodebuild`):
+Physical device (lease registration only; you still install with `devicectl`/`xcodebuild`). Paired devices on Wi-Fi can be leased too; cabled (`connected`) ones are picked first:
 
 ```bash
 UDID=$(simlease acquire --agent claude --device-kind device --model "iPhone 15 Pro" --pid $$)

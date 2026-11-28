@@ -98,7 +98,7 @@ simlease status    # budget, booted simulators, queue
 2. Otherwise simlease matches `--model` / `--runtime`. Without them it matches the template's model and OS, or any iPhone if there is no template.
 3. Among matching unleased simulators it prefers ones already booted (clones first, slim ones first), since they add no cost. Next it boots an existing one, and last it clones the template.
 
-Physical devices: `--device-kind device` leases a device listed by `xcrun devicectl`. simlease only records the lease; nothing is installed or rebooted.
+Physical devices: `--device-kind device` leases a device listed by `xcrun devicectl`. simlease only records the lease; nothing is installed or rebooted. A paired device counts as available whether it is cabled (`connected`) or reachable over Wi-Fi (`available (paired)`, the tunnel opens on demand); cabled devices are preferred. Unpaired or unreachable devices are skipped and only listed with `simlease devices --all`.
 
 ## Resource budget and queueing
 

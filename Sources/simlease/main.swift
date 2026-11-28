@@ -153,7 +153,7 @@ let commandHelp: [String: String] = [
 
       --model      Only this device type, e.g. "iPhone 18 Pro"
       --runtime    Only this OS, e.g. iOS-27-3 or "iOS 27.3"
-      --all        Also list unavailable simulators/devices (missing runtime, disconnected)
+      --all        Also list unavailable simulators/devices (missing runtime; unpaired or unreachable devices)
       --no-physical  Skip devicectl (faster)
       --json       {"devices": [{kind, udid, name, model, runtime, state, isAvailable, slim, cost,
                     role, leasedBy, leaseExpiresAt, shutdownAt}], "physicalError": …}

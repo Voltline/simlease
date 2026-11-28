@@ -551,7 +551,7 @@ public final class Simlease: @unchecked Sendable {
             let model = req.model.map(normalize)
             let runtime = req.runtime.map(normalizeRuntime)
             let candidates = devices.filter { d in
-                guard leasedBy[d.udid] == nil, d.connectionState != "unavailable" else { return false }
+                guard leasedBy[d.udid] == nil, d.isAvailable else { return false }
                 if let model {
                     guard normalize(d.model) == model || normalize(d.name) == model else { return false }
                 } else {

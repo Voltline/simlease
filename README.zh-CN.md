@@ -109,6 +109,8 @@ UDID=$(simlease acquire --agent claude --model "iPhone 16 Pro" --runtime iOS-18-
 # 指定 UDID，或者租真机（真机只登记租约，不会启动设备）
 simlease acquire --agent gemini --udid 1234ABCD-...      # 模板/排除设备需要 --force
 simlease acquire --agent claude --device-kind device --model "iPhone 16 Pro Max"
+# 已配对的真机插线（connected）或只连 Wi-Fi（available (paired)，用到时自动建立连接）都能租，优先插线的；
+# 未配对或不在线的真机不会分配，只在 simlease devices --all 里显示
 
 # 绑定进程：该进程退出后，租约自动回收
 simlease acquire --agent ci --pid $$
@@ -117,7 +119,7 @@ simlease renew "$UDID" --ttl 1h
 simlease release "$UDID"            # 加 --shutdown 会同时关机
 simlease release --agent claude     # 释放这个 agent 名下的全部租约
 simlease list                       # 当前租约，加 --json 输出 JSON
-simlease devices                    # 本机所有可用模拟器（和已连接真机）：机型、系统、状态、裁剪/成本、角色、租约、空闲关机倒计时
+simlease devices                    # 本机所有可用模拟器和真机（插线或 Wi-Fi）：机型、系统、状态、裁剪/成本、角色、租约、空闲关机倒计时
 simlease devices --model "iPhone 16 Pro" --runtime iOS-18-4 --json   # 过滤；--all 包含不可用的；--no-physical 跳过真机
 simlease status                     # 预算、已启动的模拟器、裁剪状态、排队情况（--json）
 simlease gc                         # 回收过期/进程已退出的租约，并裁剪空闲克隆

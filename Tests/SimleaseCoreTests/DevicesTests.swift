@@ -37,9 +37,13 @@ final class DevicesTests: XCTestCase {
             unavailable,
         ], physical: [
             PhysicalDevice(udid: "P1", name: "Phone", model: "iPhone 16 Pro Max", platform: "iOS",
-                           osVersion: "27.3", connectionState: "connected"),
-            PhysicalDevice(udid: "P2", name: "Old phone", model: "iPhone 13 Pro", platform: "iOS",
-                           osVersion: "27.2", connectionState: "disconnected"),
+                           osVersion: "27.3", tunnelState: "connected"),
+            PhysicalDevice(udid: "P2", name: "Wi-Fi phone", model: "iPhone 13 Pro", platform: "iOS",
+                           osVersion: "27.2", tunnelState: "disconnected", ddiServicesAvailable: false),
+            PhysicalDevice(udid: "P3", name: "Away phone", model: "iPhone 12", platform: "iOS",
+                           osVersion: "26.0", tunnelState: "unavailable"),
+            PhysicalDevice(udid: "P4", name: "Stranger", model: "iPhone 15", platform: "iOS",
+                           osVersion: "27.0", tunnelState: "disconnected", pairingState: "unpaired"),
         ], config: Config(template: "T", exclude: ["Screenshots"]))
         try LeaseStore(directory: dir).withLock { $0.clones = ["C", "L"] }
         _ = try e.acquire(AcquireRequest(agent: "bob", udid: "L", ttl: 3600))
@@ -48,7 +52,8 @@ final class DevicesTests: XCTestCase {
 
         let rows = try e.devices().devices
         let byID = Dictionary(uniqueKeysWithValues: rows.map { ($0.udid, $0) })
-        XCTAssertEqual(Set(byID.keys), ["T", "X", "C", "L", "U", "P1"], "unavailable sim and disconnected phone hidden")
+        XCTAssertEqual(Set(byID.keys), ["T", "X", "C", "L", "U", "P1", "P2"],
+                       "unavailable sim, unreachable and unpaired phones hidden; Wi-Fi phone listed")
         XCTAssertEqual(byID["T"]?.role, .template)
         XCTAssertEqual(byID["X"]?.role, .excluded)
         XCTAssertEqual(byID["C"]?.role, .clone)
@@ -61,12 +66,17 @@ final class DevicesTests: XCTestCase {
         XCTAssertEqual(byID["C"]?.runtime, "iOS 27.3")
         XCTAssertEqual(byID["P1"]?.kind, .device)
         XCTAssertNil(byID["P1"]?.cost)
+        XCTAssertEqual(byID["P1"]?.state, "connected")
+        XCTAssertEqual(byID["P1"]?.isAvailable, true)
+        XCTAssertEqual(byID["P2"]?.state, "available (paired)")
+        XCTAssertEqual(byID["P2"]?.isAvailable, true)
         XCTAssertEqual(rows.last?.kind, .device, "physical devices last")
         XCTAssertEqual(simctl.bootCalls, ["L"], "listing touches nothing")
 
         let all = try e.devices(DevicesQuery(includeUnavailable: true)).devices
         XCTAssertTrue(all.contains { $0.udid == "OLD" && !$0.isAvailable })
-        XCTAssertTrue(all.contains { $0.udid == "P2" && !$0.isAvailable })
+        XCTAssertTrue(all.contains { $0.udid == "P3" && !$0.isAvailable && $0.state == "unavailable" })
+        XCTAssertTrue(all.contains { $0.udid == "P4" && !$0.isAvailable && $0.state == "available (unpaired)" })
     }
 
     func testFiltersAndSlimCost() throws {
@@ -78,7 +88,7 @@ final class DevicesTests: XCTestCase {
         let (e, _) = engine([], config: Config())
         let e2 = Simlease(store: e.store, sim: simctl, physical: FakePhysical(devices: [
             PhysicalDevice(udid: "P", name: "Phone", model: "iPhone 16 Pro Max", platform: "iOS",
-                           osVersion: "27.3", connectionState: "connected"),
+                           osVersion: "27.3", tunnelState: "connected"),
         ]), processes: FakeProcesses(), resources: FakeResources(),
                           slim: FakeSlim(simctl: simctl, slim: ["A"]), memory: NoMemory(), config: Config())
         e2.environment = [:]
