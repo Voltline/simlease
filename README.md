@@ -22,6 +22,12 @@ Requirements: macOS 13+, Xcode (`xcrun simctl`; `xcrun devicectl` for physical d
 
 ## Install
 
+**With Homebrew** (builds from source; needs Xcode 16 or later):
+
+```bash
+brew install voltline/tap/simlease
+```
+
 **From a release** (universal binary for Apple silicon and Intel):
 
 ```bash

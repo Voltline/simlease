@@ -2,6 +2,8 @@
 
 simlease hands out iOS simulators and physical devices under leases, so several agents and scripts on one Mac never drive the same device. This file is the complete reference an agent needs. There is no MCP server; call the CLI.
 
+Install: `brew install voltline/tap/simlease` (or see the README). Check with `simlease --version`.
+
 ## Rules
 
 1. **Never pick a simulator yourself.** Do not use `booted`, a hard-coded UDID, `simctl list | head`, or `-destination 'name=…'`. Always get a UDID from simlease.

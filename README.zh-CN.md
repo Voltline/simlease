@@ -12,6 +12,12 @@
 
 ## 安装
 
+**Homebrew**（从源码编译，需要 Xcode 16 或更高版本）：
+
+```bash
+brew install voltline/tap/simlease
+```
+
 **下载 release**（universal 二进制，Apple 芯片和 Intel 都能用）：
 
 ```bash
