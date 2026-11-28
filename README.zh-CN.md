@@ -8,7 +8,7 @@
 
 **不提供 MCP server：CLI 本身就是接口。** 所有命令都能直接在脚本里调用，支持 `--json` 输出，每种失败都有单独的退出码，详见 [AGENTS.md](AGENTS.md)。
 
-要求：macOS 13+，Xcode（用到 `xcrun simctl`，真机需要 `xcrun devicectl`）。当前版本 v0.1.0（首个正式版），状态文件格式以后可能会变。
+要求：macOS 13+，Xcode（用到 `xcrun simctl`，真机需要 `xcrun devicectl`）。当前版本 v0.1.1，状态文件格式以后可能会变。
 
 ## 安装
 
@@ -23,8 +23,8 @@ brew install voltline/tap/simlease
 **下载 release**（universal 二进制，Apple 芯片和 Intel 都能用）：
 
 ```bash
-curl -LO https://github.com/Voltline/simlease/releases/download/v0.1.0/simlease-0.1.0-macos-universal.tar.gz
-tar xzf simlease-0.1.0-macos-universal.tar.gz
+curl -LO https://github.com/Voltline/simlease/releases/download/v0.1.1/simlease-0.1.1-macos-universal.tar.gz
+tar xzf simlease-0.1.1-macos-universal.tar.gz
 mkdir -p ~/.local/bin && mv simlease ~/.local/bin/
 ```
 

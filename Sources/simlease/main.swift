@@ -1,7 +1,7 @@
 import Foundation
 import SimleaseCore
 
-let version = "0.1.0"
+let version = "0.1.1"
 
 let usage = """
 simlease \(version) — lease iOS simulators / devices so concurrent agents don't collide.
