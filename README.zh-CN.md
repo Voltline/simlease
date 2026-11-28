@@ -18,6 +18,8 @@
 brew install voltline/tap/simlease
 ```
 
+每次发布正式版后，tap 会自动更新，用 `brew upgrade simlease` 即可升级。
+
 **下载 release**（universal 二进制，Apple 芯片和 Intel 都能用）：
 
 ```bash

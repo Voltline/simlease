@@ -1,0 +1,92 @@
+name: Update Homebrew tap
+
+# Points Formula/simlease.rb in Voltline/homebrew-tap at a new release.
+# Needs the HOMEBREW_TAP_TOKEN secret: a fine-grained PAT with
+# Contents read/write on Voltline/homebrew-tap only.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag, e.g. v0.1.0"
+        required: true
+      dry_run:
+        description: "Do everything except push (checks the token can push)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update-tap
+  cancel-in-progress: false
+
+jobs:
+  update-tap:
+    if: github.event_name == 'workflow_dispatch' || github.event.release.prerelease == false
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
+      REPO: Voltline/simlease
+    steps:
+      - name: Check tag
+        run: |
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::'$TAG' is not a stable release tag (vX.Y.Z); pre-releases are skipped"
+            exit 1
+          fi
+          echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
+          echo "URL=https://github.com/$REPO/archive/refs/tags/$TAG.tar.gz" >> "$GITHUB_ENV"
+
+      - name: Compute source tarball sha256
+        run: |
+          curl -fsSL --retry 6 --retry-delay 10 --retry-all-errors -o src.tar.gz "$URL"
+          tar tzf src.tar.gz > /dev/null
+          SHA=$(sha256sum src.tar.gz | cut -d' ' -f1)
+          echo "SHA=$SHA" >> "$GITHUB_ENV"
+          echo "$URL"
+          echo "sha256 $SHA"
+
+      - name: Check out tap
+        uses: actions/checkout@v4
+        with:
+          repository: Voltline/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: tap
+
+      - name: Update formula
+        working-directory: tap
+        run: |
+          f=Formula/simlease.rb
+          [ "$(grep -c '^  url "' "$f")" = 1 ] && [ "$(grep -c '^  sha256 "' "$f")" = 1 ] || {
+            echo "::error::expected exactly one url and one sha256 line in $f"; exit 1; }
+          sed -i -E "s|^  url \".*\"$|  url \"$URL\"|; s|^  sha256 \".*\"$|  sha256 \"$SHA\"|" "$f"
+          if git diff --quiet; then
+            echo "Formula already points at $TAG; nothing to commit."
+            echo "CHANGED=false" >> "$GITHUB_ENV"
+          else
+            git diff
+            echo "CHANGED=true" >> "$GITHUB_ENV"
+          fi
+
+      - name: Commit and push
+        if: env.CHANGED == 'true'
+        working-directory: tap
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+          git commit -q -am "simlease $VERSION"
+          if [ "$DRY_RUN" = true ]; then
+            git push --dry-run origin HEAD:main
+          else
+            git push origin HEAD:main
+          fi
+
+      - name: Check push access (dry run)
+        if: env.CHANGED != 'true' && env.DRY_RUN == 'true'
+        working-directory: tap
+        run: git push --dry-run origin HEAD:main

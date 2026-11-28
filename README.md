@@ -28,6 +28,8 @@ Requirements: macOS 13+, Xcode (`xcrun simctl`; `xcrun devicectl` for physical d
 brew install voltline/tap/simlease
 ```
 
+The tap is updated automatically when a stable release is published; `brew upgrade simlease` picks it up.
+
 **From a release** (universal binary for Apple silicon and Intel):
 
 ```bash
