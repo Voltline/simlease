@@ -18,14 +18,14 @@ simlease is a convention, not an enforcement layer: it does not intercept `xcode
 
 Requirements: macOS 13+, Xcode (`xcrun simctl`; `xcrun devicectl` for physical devices).
 
-> Status: beta (v0.1.0-beta). The state file format may still change.
+> Status: v0.1.0, the first release. The state file format may still change.
 
 ## Install
 
 **From a release** (universal binary for Apple silicon and Intel):
 
 ```bash
-V=0.1.0-beta
+V=0.1.0
 curl -LO https://github.com/Voltline/simlease/releases/download/v$V/simlease-$V-macos-universal.tar.gz
 curl -LO https://github.com/Voltline/simlease/releases/download/v$V/simlease-$V-macos-universal.tar.gz.sha256
 shasum -a 256 -c simlease-$V-macos-universal.tar.gz.sha256

@@ -1,7 +1,7 @@
 import Foundation
 import SimleaseCore
 
-let version = "0.1.0-beta"
+let version = "0.1.0"
 
 let usage = """
 simlease \(version) — lease iOS simulators / devices so concurrent agents don't collide.
@@ -488,6 +488,17 @@ func main() -> Int32 {
             return 0
         }
     }
+    // help and version never touch the state directory.
+    switch command {
+    case "help", "--help", "-h":
+        print(out.help(usage))
+        return 0
+    case "version", "--version":
+        print(version)
+        return 0
+    default:
+        break
+    }
     let engine = Simlease(store: LeaseStore(directory: LeaseStore.defaultDirectory()))
     engine.onWarning = { warn($0) }
     engine.onWait = { snapshot, waited in
@@ -590,12 +601,6 @@ func main() -> Int32 {
         case "_idle-reaper":  // internal: started detached by other commands
             try engine.runIdleReaper()
             return 0
-
-        case "help", "--help", "-h":
-            print(out.help(usage))
-
-        case "version", "--version":
-            print(version)
 
         default:
             throw SimleaseError.usage("unknown command '\(command)'\n\n\(usage)")
