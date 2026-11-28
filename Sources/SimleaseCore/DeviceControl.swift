@@ -1,0 +1,158 @@
+import Foundation
+
+/// Everything simlease needs from `xcrun simctl`. Tests inject a fake.
+public protocol SimulatorControl: Sendable {
+    func listDevices() throws -> [SimDevice]
+    /// Boot (if needed) and wait until the device has finished booting.
+    func boot(_ udid: String) throws
+    func shutdown(_ udid: String) throws
+    /// Clone `udid` into a new device called `name`; returns the new UDID.
+    func clone(_ udid: String, name: String) throws -> String
+    func delete(_ udid: String) throws
+}
+
+/// Physical devices from `xcrun devicectl`. Tests inject a fake.
+public protocol PhysicalDeviceProvider: Sendable {
+    func listDevices() throws -> [PhysicalDevice]
+}
+
+// MARK: - Real implementations
+
+public struct SimctlClient: SimulatorControl {
+    public init() {}
+
+    public func listDevices() throws -> [SimDevice] {
+        let out = try Shell.xcrun(["simctl", "list", "-j", "devices"])
+        return try Self.parseList(out)
+    }
+
+    public func boot(_ udid: String) throws {
+        _ = try Shell.xcrun(["simctl", "bootstatus", udid, "-b"])
+    }
+
+    public func shutdown(_ udid: String) throws {
+        _ = try Shell.xcrun(["simctl", "shutdown", udid])
+    }
+
+    public func clone(_ udid: String, name: String) throws -> String {
+        let out = try Shell.xcrun(["simctl", "clone", udid, name])
+        let text = String(decoding: out, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let line = text.split(separator: "\n").last, !line.isEmpty else {
+            throw SimleaseError.commandFailed("simctl clone printed no UDID")
+        }
+        return String(line).trimmingCharacters(in: .whitespaces)
+    }
+
+    public func delete(_ udid: String) throws {
+        _ = try Shell.xcrun(["simctl", "delete", udid])
+    }
+
+    struct ListJSON: Decodable {
+        struct Device: Decodable {
+            var udid: String
+            var name: String
+            var state: String
+            var isAvailable: Bool?
+            var deviceTypeIdentifier: String?
+        }
+        var devices: [String: [Device]]
+    }
+
+    public static func parseList(_ data: Data) throws -> [SimDevice] {
+        let list: ListJSON
+        do {
+            list = try JSONDecoder().decode(ListJSON.self, from: data)
+        } catch {
+            throw SimleaseError.commandFailed("cannot parse `simctl list -j`: \(error)")
+        }
+        var result: [SimDevice] = []
+        for (runtime, devices) in list.devices {
+            for d in devices {
+                result.append(SimDevice(udid: d.udid, name: d.name, state: d.state,
+                                        isAvailable: d.isAvailable ?? false,
+                                        deviceTypeIdentifier: d.deviceTypeIdentifier ?? "",
+                                        runtimeIdentifier: runtime))
+            }
+        }
+        return result.sorted { ($0.runtimeIdentifier, $0.name, $0.udid) < ($1.runtimeIdentifier, $1.name, $1.udid) }
+    }
+}
+
+public struct DevicectlClient: PhysicalDeviceProvider {
+    public init() {}
+
+    public func listDevices() throws -> [PhysicalDevice] {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("simlease-devicectl-\(getpid())-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        _ = try Shell.xcrun(["devicectl", "list", "devices", "--quiet", "--json-output", tmp.path])
+        let data = try Data(contentsOf: tmp)
+        return try Self.parse(data)
+    }
+
+    /// Parses `devicectl list devices --json-output`; keeps only physical devices.
+    public static func parse(_ data: Data) throws -> [PhysicalDevice] {
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let result = root["result"] as? [String: Any],
+              let devices = result["devices"] as? [[String: Any]] else {
+            throw SimleaseError.commandFailed("unexpected devicectl JSON")
+        }
+        var out: [PhysicalDevice] = []
+        for d in devices {
+            let props = d["properties"] as? [String: Any] ?? [:]
+            let hw = props["hardware"] as? [String: Any] ?? [:]
+            guard (hw["fidelity"] as? String) == "physical", let udid = hw["udid"] as? String else { continue }
+            let state = props["state"] as? [String: Any] ?? [:]
+            let conn = props["connection"] as? [String: Any] ?? [:]
+            let sw = props["software"] as? [String: Any] ?? [:]
+            let version = (sw["osVersionNumber"] as? [String: Any])?["stringValue"] as? String ?? ""
+            out.append(PhysicalDevice(udid: udid,
+                                      name: state["name"] as? String ?? udid,
+                                      model: hw["marketingName"] as? String ?? "",
+                                      platform: hw["osPlatform"] as? String ?? "",
+                                      osVersion: version,
+                                      connectionState: conn["state"] as? String ?? ""))
+        }
+        return out
+    }
+}
+
+enum Shell {
+    /// Runs `xcrun <args>`; returns stdout, throws with stderr on non-zero exit.
+    static func xcrun(_ args: [String]) throws -> Data {
+        try run("/usr/bin/xcrun", args)
+    }
+
+    /// Runs an executable; returns stdout, throws with stderr on non-zero exit.
+    static func run(_ executable: String, _ args: [String]) throws -> Data {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: executable)
+        p.arguments = args
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        p.standardOutput = outPipe
+        p.standardError = errPipe
+        p.standardInput = FileHandle.nullDevice
+        do {
+            try p.run()
+        } catch {
+            throw SimleaseError.commandFailed("cannot run \(executable) \(args.joined(separator: " ")): \(error.localizedDescription)")
+        }
+        var errData = Data()
+        let group = DispatchGroup()
+        group.enter()
+        DispatchQueue.global().async {
+            errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            group.leave()
+        }
+        let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+        group.wait()
+        p.waitUntilExit()
+        guard p.terminationStatus == 0 else {
+            let msg = String(decoding: errData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            let tool = (executable as NSString).lastPathComponent
+            throw SimleaseError.commandFailed("\(tool) \(args.joined(separator: " ")) failed (\(p.terminationStatus)): \(msg)")
+        }
+        return outData
+    }
+}

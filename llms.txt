@@ -1,0 +1,7 @@
+# simlease
+
+> CLI that leases iOS simulators and physical devices to concurrent AI agents and scripts on one Mac, with clone-on-demand, a memory/CPU budget with FIFO queueing, optional simslim slimming, and idle shutdown. No MCP server: the CLI is the interface.
+
+- [AGENTS.md](AGENTS.md): rules, command reference, exit codes, JSON formats, recipes, and a snippet for CLAUDE.md / GEMINI.md
+- [README.md](README.md): install, configuration, how it works
+- [README.zh-CN.md](README.zh-CN.md): 中文说明
