@@ -17,6 +17,11 @@ final class FakeSimctl: SimulatorControl, @unchecked Sendable {
     var cloneCalls: [String] { lock.withLock { cloned } }
     var deleteCalls: [String] { lock.withLock { deleted } }
 
+    /// The device disappears without `delete` (a cleanup tool removed it behind simlease's back).
+    func removeExternally(_ udid: String) {
+        lock.withLock { devices.removeAll { $0.udid == udid } }
+    }
+
     func listDevices() throws -> [SimDevice] {
         // Give other threads a chance to interleave inside the critical section.
         usleep(2000)

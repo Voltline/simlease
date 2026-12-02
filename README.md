@@ -98,6 +98,8 @@ simlease status    # budget, booted simulators, queue
 2. Otherwise simlease matches `--model` / `--runtime`. Without them it matches the template's model and OS, or any iPhone if there is no template.
 3. Among matching unleased simulators it prefers ones already booted (clones first, slim ones first), since they add no cost. Next it boots an existing one, and last it clones the template.
 
+Simulators deleted outside simlease (for example by a cleanup tool) disappear from every listing and are never handed out. When only the device folder is removed, CoreSimulator keeps reporting the simulator until it restarts; simlease checks the folder and treats such a simulator as deleted. A lease left on a deleted simulator shows as `deleted` in `simlease devices` and `(device deleted)` in `simlease list`; `simlease gc` reclaims it.
+
 Physical devices: `--device-kind device` leases a device listed by `xcrun devicectl`. simlease only records the lease; nothing is installed or rebooted. A paired device counts as available whether it is cabled (`connected`) or reachable over Wi-Fi (`available (paired)`, the tunnel opens on demand); cabled devices are preferred. Unpaired or unreachable devices are skipped and only listed with `simlease devices --all`.
 
 ## Resource budget and queueing
@@ -141,7 +143,7 @@ A released clone stays booted so the next caller gets it instantly. After `idleS
 | `simlease list [--json]` | Active leases. |
 | `simlease devices [--model M] [--runtime R] [--all] [--no-physical] [--json]` | Every available simulator and device: model, OS, state, slim/cost, role, lease, idle countdown. |
 | `simlease status [--json]` | Budget, booted simulators (slim state, estimated cost, measured memory), queue. |
-| `simlease gc [--prune-clones] [--shutdown-idle] [--no-slim]` | Reclaim dead leases and slim idle clones; optionally delete or shut down idle clones. |
+| `simlease gc [--prune-clones] [--shutdown-idle] [--no-slim]` | Reclaim dead leases (expired, owner exited, simulator deleted) and slim idle clones; optionally delete or shut down idle clones. |
 
 Every command accepts `--help` and `--color auto|always|never`. Output is colored only on a terminal; `NO_COLOR`, `TERM=dumb` and `SIMLEASE_COLOR=never` turn it off, and `acquire`'s UDID and `--json` output are never colored. Durations look like `90s`, `30m`, `2h`, `1d`.
 

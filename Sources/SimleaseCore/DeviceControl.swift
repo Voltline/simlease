@@ -23,7 +23,17 @@ public struct SimctlClient: SimulatorControl {
 
     public func listDevices() throws -> [SimDevice] {
         let out = try Shell.xcrun(["simctl", "list", "-j", "devices"])
-        return try Self.parseList(out)
+        return try Self.parseList(out, onDisk: Self.deviceDirectoryExists)
+    }
+
+    /// Whether the device directory behind a `dataPath` (".../Devices/<UDID>/data") still exists.
+    ///
+    /// When a simulator's directory is removed behind CoreSimulator's back (cleanup tools, `rm -rf`),
+    /// the running CoreSimulatorService keeps listing it as available until it restarts. Such a
+    /// device cannot boot, so simlease treats it as deleted.
+    public static func deviceDirectoryExists(dataPath: String) -> Bool {
+        let dir = (dataPath as NSString).deletingLastPathComponent
+        return FileManager.default.fileExists(atPath: (dir as NSString).appendingPathComponent("device.plist"))
     }
 
     public func boot(_ udid: String) throws {
@@ -54,11 +64,14 @@ public struct SimctlClient: SimulatorControl {
             var state: String
             var isAvailable: Bool?
             var deviceTypeIdentifier: String?
+            var dataPath: String?
         }
         var devices: [String: [Device]]
     }
 
-    public static func parseList(_ data: Data) throws -> [SimDevice] {
+    /// - onDisk: given a device's `dataPath`, whether its directory still exists; devices whose
+    ///   directory is gone are dropped (see `deviceDirectoryExists`).
+    public static func parseList(_ data: Data, onDisk: (String) -> Bool = { _ in true }) throws -> [SimDevice] {
         let list: ListJSON
         do {
             list = try JSONDecoder().decode(ListJSON.self, from: data)
@@ -68,6 +81,7 @@ public struct SimctlClient: SimulatorControl {
         var result: [SimDevice] = []
         for (runtime, devices) in list.devices {
             for d in devices {
+                if let path = d.dataPath, !onDisk(path) { continue }
                 result.append(SimDevice(udid: d.udid, name: d.name, state: d.state,
                                         isAvailable: d.isAvailable ?? false,
                                         deviceTypeIdentifier: d.deviceTypeIdentifier ?? "",

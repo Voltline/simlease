@@ -50,6 +50,11 @@ public struct DevicesQuery: Sendable {
     }
 }
 
+extension DeviceInfo {
+    /// `state` of a leased simulator that no longer exists.
+    public static let deletedState = "Deleted"
+}
+
 public struct DevicesReport: Codable, Sendable {
     public var devices: [DeviceInfo]
     /// Error from devicectl, if physical devices could not be listed.
@@ -85,6 +90,7 @@ extension Simlease {
         return try store.withLock { state in
             reap(&state)
             let sims = try sim.listDevices()
+            forgetVanished(&state, sims)
             refreshSlim(&state, sims)
             let leases = Dictionary(state.leases.map { ($0.udid, $0) }, uniquingKeysWith: { a, _ in a })
             let excluded = Set((config.exclude ?? []).map { $0.lowercased() })
@@ -108,6 +114,15 @@ extension Simlease {
                                        isAvailable: d.isAvailable, slim: s, cost: budget.cost(slim: s == true),
                                        role: role, leasedBy: lease?.agent, leaseExpiresAt: lease?.expiresAt,
                                        shutdownAt: lease == nil ? shutdownAt[d.udid] : nil))
+            }
+            // Leases on simulators that were deleted behind simlease's back stay visible until reclaimed.
+            let live = Set(sims.map(\.udid))
+            for l in state.leases where l.kind == .sim && !live.contains(l.udid) {
+                if let model, normalize(l.name) != model { continue }
+                if runtime != nil { continue }
+                rows.append(DeviceInfo(kind: .sim, udid: l.udid, name: l.name, model: "-", runtime: "-",
+                                       state: DeviceInfo.deletedState, isAvailable: false, slim: nil, cost: nil,
+                                       role: .normal, leasedBy: l.agent, leaseExpiresAt: l.expiresAt, shutdownAt: nil))
             }
             for p in physicalDevices {
                 let available = p.isAvailable

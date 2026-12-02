@@ -22,6 +22,8 @@ public struct Lease: Codable, Equatable, Sendable {
     /// simlease booted this device for the lease and it is not a warm simlease clone:
     /// shut it down again when the lease ends (template, user-made simulators).
     public var restoreShutdown: Bool?
+    /// Report-only (never stored): the simulator no longer exists. `simlease gc` reclaims such leases.
+    public var deviceMissing: Bool?
 
     public init(udid: String, kind: DeviceKind, name: String, agent: String,
                 pid: Int32?, pidStartedAt: Double?, startedAt: Date, expiresAt: Date, ttl: TimeInterval) {
@@ -364,7 +366,7 @@ public enum SimleaseError: Error, CustomStringConvertible, Equatable {
     public var exitCode: Int32 {
         switch self {
         case .usage: return 2
-        case .noDeviceAvailable, .noTemplate, .alreadyLeased, .templateBooted: return 3
+        case .noDeviceAvailable, .noTemplate, .deviceNotFound, .alreadyLeased, .templateBooted: return 3
         case .atCapacity, .capacityTimeout: return 4
         case .protectedDevice: return 5
         default: return 1

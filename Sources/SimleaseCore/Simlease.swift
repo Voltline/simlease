@@ -351,8 +351,7 @@ public final class Simlease: @unchecked Sendable {
         try store.withLock { state -> Attempt in
             reap(&state)
             let devices = try sim.listDevices()
-            let existing = Set(devices.map(\.udid))
-            state.clones.removeAll { !existing.contains($0) }
+            forgetVanished(&state, devices)
             refreshSlim(&state, devices)
             let leasedBy = Dictionary(state.leases.map { ($0.udid, $0.agent) }, uniquingKeysWith: { a, _ in a })
             let clones = Set(state.clones)
@@ -638,12 +637,36 @@ public final class Simlease: @unchecked Sendable {
     public func list() throws -> [Lease] {
         try store.withLock { state in
             reap(&state)
-            return state.leases
+            guard state.leases.contains(where: { $0.kind == .sim }), let sims = try? sim.listDevices() else {
+                return state.leases
+            }
+            return markMissing(state.leases, sims)
         }
+    }
+
+    /// Copies of `leases` with `deviceMissing` set for simulators not in `sims`.
+    /// Physical devices are never marked: one that is unplugged or away is not deleted.
+    func markMissing(_ leases: [Lease], _ sims: [SimDevice]) -> [Lease] {
+        let live = Set(sims.map(\.udid))
+        return leases.map { l in
+            var l = l
+            if l.kind == .sim && !live.contains(l.udid) { l.deviceMissing = true }
+            return l
+        }
+    }
+
+    /// Forgets clones, slim state and idle clocks of simulators that no longer exist.
+    func forgetVanished(_ state: inout LeaseState, _ sims: [SimDevice]) {
+        let live = Set(sims.map(\.udid))
+        state.clones.removeAll { !live.contains($0) }
+        state.slim = state.slim.filter { live.contains($0.key) }
+        state.idleSince = state.idleSince.filter { live.contains($0.key) }
     }
 
     public struct GCReport: Sendable {
         public var reaped: [Lease] = []
+        /// Leases reclaimed because their simulator was deleted.
+        public var deletedDevices: [Lease] = []
         /// (udid, name) of deleted clones.
         public var deletedClones: [(String, String)] = []
         /// (udid, name) of idle clones that were shut down to free capacity.
@@ -666,10 +689,14 @@ public final class Simlease: @unchecked Sendable {
             var report = GCReport()
             report.reaped = reap(&state)
             report.idleShutDown = lastIdleShutdowns
+            let devices = try sim.listDevices()
+            let live = Set(devices.map(\.udid))
+            report.deletedDevices = state.leases.filter { $0.kind == .sim && !live.contains($0.udid) }
+            state.leases.removeAll { $0.kind == .sim && !live.contains($0.udid) }
+            forgetVanished(&state, devices)
             let wantShutdown = shutdownIdle || !state.waiters.isEmpty
             let wantSlim = slim && slimClonesEnabled(config)
             guard pruneClones || wantShutdown || wantSlim else { return report }
-            let devices = try sim.listDevices()
             refreshSlim(&state, devices, force: wantSlim)
             let byUDID = Dictionary(devices.map { ($0.udid, $0) }, uniquingKeysWith: { a, _ in a })
             let leased = Set(state.leases.map(\.udid))
@@ -746,6 +773,7 @@ public final class Simlease: @unchecked Sendable {
         return try store.withLock { state in
             reap(&state)
             let devices = try sim.listDevices()
+            forgetVanished(&state, devices)
             refreshSlim(&state, devices)
             let leasedBy = Dictionary(state.leases.map { ($0.udid, $0.agent) }, uniquingKeysWith: { a, _ in a })
             var snap = makeSnapshot(budget: budget, booted: bootedOrPending(devices, state), state: state,
@@ -754,7 +782,7 @@ public final class Simlease: @unchecked Sendable {
             let times = shutdownTimes(state, timeout: timeout)
             for i in snap.booted.indices { snap.booted[i].shutdownAt = times[snap.booted[i].udid] }
             snap.idleShutdown = timeout
-            return StatusReport(capacity: snap, leases: state.leases, waiters: state.waiters)
+            return StatusReport(capacity: snap, leases: markMissing(state.leases, devices), waiters: state.waiters)
         }
     }
 

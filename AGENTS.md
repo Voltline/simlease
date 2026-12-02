@@ -25,7 +25,7 @@ simlease renew UDID [--ttl 2h]
 simlease list [--json]                    # active leases
 simlease devices [--model M] [--runtime R] [--all] [--no-physical] [--json]
 simlease status [--json]                  # budget, booted simulators, queue
-simlease gc [--no-slim]                   # reclaim dead leases (rarely needed: every command does it)
+simlease gc [--no-slim]                   # reclaim dead leases, incl. leases on deleted simulators
 simlease <command> --help
 ```
 
@@ -66,7 +66,7 @@ Dates are ISO 8601 (UTC). Fields that are unknown or not applicable are omitted.
 ]
 ```
 
-`kind` is `sim` or `device`. `restoreShutdown` means simlease will shut the device back down on release.
+`kind` is `sim` or `device`. `restoreShutdown` means simlease will shut the device back down on release. `deviceMissing: true` (also in `status --json`) means the simulator was deleted outside simlease; `simlease gc` reclaims the lease. Deleted simulators are never handed out; `acquire --udid` of one exits 3.
 
 `simlease devices --json`:
 
@@ -88,6 +88,7 @@ Dates are ISO 8601 (UTC). Fields that are unknown or not applicable are omitted.
 - `role`: `template` and `excluded` are never handed out automatically; `clone` was made by simlease; `normal` is any other simulator.
 - `slim`: true = slimmed with simslim, false = stock, absent = unknown (counted as full cost).
 - `shutdownAt`: for an idle clone, when it will be shut down automatically.
+- `state: "Deleted"` (with `isAvailable: false`): a lease is still held on a simulator that no longer exists. Deleted simulators without a lease are not listed.
 - For physical devices (`kind: "device"`), `cost`/`slim` are absent and `state` is the state `devicectl list devices` shows: `connected` (tunnel up, e.g. cabled), `available (paired)` (paired, reachable over Wi-Fi, tunnel opens on demand), or `unavailable` / `available (unpaired)` (`isAvailable: false`, only with `--all`).
 
 `simlease status --json`:

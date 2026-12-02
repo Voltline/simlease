@@ -122,10 +122,12 @@ simlease list                       # 当前租约，加 --json 输出 JSON
 simlease devices                    # 本机所有可用模拟器和真机（插线或 Wi-Fi）：机型、系统、状态、裁剪/成本、角色、租约、空闲关机倒计时
 simlease devices --model "iPhone 16 Pro" --runtime iOS-18-4 --json   # 过滤；--all 包含不可用的；--no-physical 跳过真机
 simlease status                     # 预算、已启动的模拟器、裁剪状态、排队情况（--json）
-simlease gc                         # 回收过期/进程已退出的租约，并裁剪空闲克隆
+simlease gc                         # 回收过期、进程已退出、模拟器已被删除的租约，并裁剪空闲克隆
 simlease gc --no-slim               # 只回收，不裁剪
 simlease gc --prune-clones          # 删除空闲的 simlease 克隆
 simlease gc --shutdown-idle         # 把空闲的已启动克隆关机（不删除）
+# 被外部工具删掉的模拟器（比如清理工具直接删了设备目录，CoreSimulator 在重启前仍会列出它）
+# 不会出现在列表里，也不会被分配；挂在上面的租约显示为 deleted / (device deleted)，用 simlease gc 清理
 
 # 预算不够时：默认一直等；最多等 10 分钟；或者立刻返回（退出码 4）
 simlease acquire --agent claude --wait 10m

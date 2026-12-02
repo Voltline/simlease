@@ -177,7 +177,8 @@ let commandHelp: [String: String] = [
     "gc": """
     USAGE: simlease gc [--prune-clones] [--shutdown-idle] [--no-slim]
 
-    Reclaims dead leases. By default also slims idle stock simlease clones when simslim is
+    Reclaims dead leases: expired, owner process exited, or simulator deleted outside simlease
+    (for example by a cleanup tool). Forgets simulators that no longer exist. By default also slims idle stock simlease clones when simslim is
     installed (this reboots them; --no-slim skips it).
       --prune-clones   Delete idle simlease clones
       --shutdown-idle  Shut down idle booted simlease clones (also done while someone is waiting)
@@ -235,9 +236,18 @@ func printTable(_ leases: [Lease]) {
         let left = l.expiresAt.timeIntervalSince(now)
         rows.append([Cell(l.udid, out.dim), Cell(l.kind.rawValue, out.dim), Cell(l.agent, out.cyan),
                      Cell(l.pid.map(String.init) ?? "-", out.dim),
-                     Cell(TimeSpan.format(left), left < soon ? out.boldYellow : { $0 }), Cell(l.name)])
+                     Cell(TimeSpan.format(left), left < soon ? out.boldYellow : { $0 }),
+                     l.deviceMissing == true ? Cell("\(l.name) (device deleted)", out.red) : Cell(l.name)])
     }
     print(renderTable(rows))
+    hintDeleted(leases.filter { $0.deviceMissing == true }.count)
+}
+
+/// Points at `simlease gc` when leases are left on simulators that no longer exist.
+func hintDeleted(_ count: Int) {
+    guard count > 0 else { return }
+    warn("\(count) lease\(count == 1 ? "" : "s") on deleted simulator\(count == 1 ? "" : "s"); "
+         + "run `simlease gc` to reclaim \(count == 1 ? "it" : "them")")
 }
 
 func printDevices(_ r: DevicesReport) {
@@ -262,7 +272,9 @@ func printDevices(_ r: DevicesReport) {
                 lease = Cell("idle, shuts down in \(TimeSpan.formatElapsed(left))", left < 60 ? out.boldYellow : out.yellow)
             }
             let state: Cell
-            if !d.isAvailable {
+            if d.state == DeviceInfo.deletedState {
+                state = Cell("deleted", out.red)
+            } else if !d.isAvailable {
                 state = Cell("\(d.state) (unavailable)", out.red)
             } else if d.state == "Booted" || d.state == "connected" {
                 state = Cell(d.state, out.green)
@@ -283,6 +295,7 @@ func printDevices(_ r: DevicesReport) {
                          Cell(d.runtime, out.dim), state, slim, role, lease])
         }
         print(renderTable(rows))
+        hintDeleted(r.devices.filter { $0.state == DeviceInfo.deletedState }.count)
     }
     if let e = r.physicalError { warn("physical devices not listed: \(e)") }
 }
@@ -587,12 +600,13 @@ func main() -> Int32 {
                                        shutdownIdle: args.flags.contains("shutdown-idle"),
                                        slim: !args.flags.contains("no-slim"))
             for l in report.reaped { print("reclaimed lease \(l.udid) ('\(l.agent)')") }
+            for l in report.deletedDevices { print("reclaimed lease \(l.udid) ('\(l.agent)'): simulator was deleted") }
             for (u, n) in report.deletedClones { print("deleted clone \(u) (\(n))") }
             for (u, n) in report.shutDownClones { print("shut down idle clone \(u) (\(n))") }
             for (u, n) in report.slimmedClones { print("slimmed idle clone \(u) (\(n))") }
             for (u, n) in report.idleShutDown { print("shut down clone \(u) (\(n)), idle longer than idleShutdown") }
             for e in report.errors { warn(e) }
-            if report.reaped.isEmpty && report.deletedClones.isEmpty && report.shutDownClones.isEmpty
+            if report.reaped.isEmpty && report.deletedDevices.isEmpty && report.deletedClones.isEmpty && report.shutDownClones.isEmpty
                 && report.slimmedClones.isEmpty && report.idleShutDown.isEmpty {
                 print("nothing to clean")
             }
