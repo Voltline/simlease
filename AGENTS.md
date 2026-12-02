@@ -26,6 +26,7 @@ simlease list [--json]                    # active leases
 simlease devices [--model M] [--runtime R] [--all] [--no-physical] [--json]
 simlease status [--json]                  # budget, booted simulators, queue
 simlease gc [--no-slim]                   # reclaim dead leases, incl. leases on deleted simulators
+simlease history [--agent NAME] [--since 24h] [--limit N] [--json]   # lease events, newest first
 simlease <command> --help
 ```
 
@@ -110,6 +111,19 @@ Dates are ISO 8601 (UTC). Fields that are unknown or not applicable are omitted.
 ```
 
 Capacity used = sum of `booted[].cost`. `maxBooted` and `idleShutdown` (seconds) are absent when not set or disabled.
+
+`simlease history --json`: an array of events, newest first.
+
+```json
+[
+  {"time": "2026-01-01T12:00:00Z", "event": "released", "agent": "claude", "udid": "6C1D2B9A-…",
+   "name": "simlease-iPhone 16 Pro-3F2A1B", "kind": "sim", "heldFor": 7200}
+]
+```
+
+`event` is `acquired`, `released`, `renewed`, `reclaimed` (`detail`: `expired`, `process exited` or `device deleted`) or `force-released` (someone else released it, e.g. a human in `simlease tui`; `detail`: `by tui`). `acquired`/`renewed` carry `ttl` (and `pid` for acquired); the others carry `heldFor` in seconds.
+
+`simlease tui` is an interactive view for humans; never run it from an agent (it exits 2 without a terminal).
 
 ## Recipes
 

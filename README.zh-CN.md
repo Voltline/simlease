@@ -126,6 +126,8 @@ simlease gc                         # 回收过期、进程已退出、模拟器
 simlease gc --no-slim               # 只回收，不裁剪
 simlease gc --prune-clones          # 删除空闲的 simlease 克隆
 simlease gc --shutdown-idle         # 把空闲的已启动克隆关机（不删除）
+simlease history --since 24h        # 租约历史，最新的在前（--agent 过滤，--limit N，--json）
+simlease tui                        # 交互界面：设备、租约、历史一屏看全（别名 simlease top）
 # 被外部工具删掉的模拟器（比如清理工具直接删了设备目录，CoreSimulator 在重启前仍会列出它）
 # 不会出现在列表里，也不会被分配；挂在上面的租约显示为 deleted / (device deleted)，用 simlease gc 清理
 
@@ -146,6 +148,30 @@ simlease run --agent claude --model "iPhone 16 Pro" -- \
 - `run` 的租约绑定在 simlease 自己的进程上，默认 TTL 是 12 小时。
 - 状态保存在 `~/Library/Application Support/simlease/leases.json`，读写时持有 `leases.lock` 上的 `flock`。设置 `$SIMLEASE_HOME` 可以换成别的目录。
 - simlease 只会删除它自己克隆、名称以 `simlease-` 开头并且已登记在 `leases.json` 里的模拟器，其他模拟器一律不动。
+
+## 交互界面 `simlease tui`
+
+`simlease tui`（或 `simlease top`）在一个屏幕里显示所有设备、租约和最近的历史，每 2 秒刷新一次（真机每 10 秒在后台刷新）。不需要额外安装任何东西，只能在交互终端里运行；脚本照常用上面的命令。
+
+| 键 | 作用 |
+| --- | --- |
+| ↑↓ / j k，PgUp PgDn，g G | 移动选择 |
+| Tab，1 2 3 | 切换 Devices / Leases / History |
+| Enter | 展开或收起详情面板 |
+| r | 释放选中的租约。持有者可能还在用（进程还活着，或者没登记 pid）时先确认，历史里记为 `force-released` |
+| e / + | 续期（输入新的 TTL，直接回车沿用原来的）/ 延长 1 小时 |
+| b / s | boot / shutdown 选中的模拟器。只能操作未被租用的模拟器；模板不允许 boot，exclude 设备要二次确认，boot 会检查预算和排队，shutdown 需要确认 |
+| c | 列出失效租约（模拟器已删除、持有进程已退出、已过期）并确认后清理。不做裁剪，也不删除克隆 |
+| / | 搜索名称、机型、agent、UDID |
+| f t a | 按类型、状态（已租用 / 已启动 / 空闲 / 有问题）、agent 过滤；Esc 清空所有过滤 |
+| p，Ctrl-L | 暂停自动刷新，立即刷新 |
+| ?，q | 帮助，退出 |
+
+所有操作都走和 CLI 一样的锁和规则，打开 TUI 时 agent 可以照常工作。
+
+## 租约历史
+
+每次租约变化都会追加写入 `leases.json` 旁边的 `history.jsonl`：`acquired`、`released`、`renewed`、`reclaimed`（过期、进程已退出、设备已删除）和 `force-released`。只保留最近 30 天，最多 5000 条。`simlease history` 查看；`--json` 输出 `[{time, event, agent, udid, name, kind, ttl, pid, heldFor, detail}]`，最新的在前。TUI 的 History 页还会显示最近 24 小时谁占用设备最久。
 
 ## 给 agent 的一句话
 

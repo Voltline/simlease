@@ -144,6 +144,8 @@ A released clone stays booted so the next caller gets it instantly. After `idleS
 | `simlease devices [--model M] [--runtime R] [--all] [--no-physical] [--json]` | Every available simulator and device: model, OS, state, slim/cost, role, lease, idle countdown. |
 | `simlease status [--json]` | Budget, booted simulators (slim state, estimated cost, measured memory), queue. |
 | `simlease gc [--prune-clones] [--shutdown-idle] [--no-slim]` | Reclaim dead leases (expired, owner exited, simulator deleted) and slim idle clones; optionally delete or shut down idle clones. |
+| `simlease history [--agent A] [--since 24h] [--limit N] [--json]` | Recent lease events, newest first. |
+| `simlease tui` (alias `top`) | Interactive full-screen view of devices, leases and history. |
 
 Every command accepts `--help` and `--color auto|always|never`. Output is colored only on a terminal; `NO_COLOR`, `TERM=dumb` and `SIMLEASE_COLOR=never` turn it off, and `acquire`'s UDID and `--json` output are never colored. Durations look like `90s`, `30m`, `2h`, `1d`.
 
@@ -157,6 +159,42 @@ My Screenshots iPhone      9A3E5F20  iPhone 16 Pro Max  iOS 18.4  Booted     sto
 iPhone 16 Pro              1B2C3D4E  iPhone 16 Pro      iOS 18.4  Shutdown   unknown 3.0GB/1.0cpu  template  -
 My iPhone                  00008120  iPhone 15 Pro      iOS 18.3  connected  -                     device    -
 ```
+
+## Interactive view: `simlease tui`
+
+`simlease tui` (or `simlease top`) shows every device, lease and recent history event on one screen and refreshes every 2 seconds (physical devices every 10 seconds, in the background). It needs nothing beyond simlease itself and runs only in an interactive terminal; scripts keep using the commands above.
+
+```
+ simlease 0.1.2   booted 2 · est 2.4/8.0 GB · cpu 0.8/2.0 · queue 0 · idle-off 3m          14:02:31
+ [1 Devices]  2 Leases   3 History  kind: all · state: any · agent: any
+ ────────────────────────────────────────────────────────────────────────────────────────────────
+   NAME                           OS        STATE               SLIM   ROLE      LEASE
+ ▸ simlease-iPhone 18 Pro-7A04E1  iOS 27.3  Booted              slim   clone     claude · 1h52m left
+   simlease-iPhone 18 Pro-199EE0  iOS 27.3  Booted              slim   clone     idle · off in 2m10s
+   iPhone 18 Pro                  iOS 27.3  Shutdown            ?      template
+   simlease-staletest             —         deleted             ?      normal    ghost · device deleted ⚠
+   My iPhone                      iOS 27.2  available (paired)  —      device    gemini · 40m left
+```
+
+| Key | Action |
+| --- | --- |
+| ↑ ↓ / j k, PgUp PgDn, g G | Move |
+| Tab, 1 2 3 | Devices / Leases / History |
+| Enter | Show or hide the detail panel |
+| r | Release the selected lease. If the holder may still be using it (its process is alive, or it gave no pid), asks first; recorded as `force-released`. |
+| e / + | Renew with a new TTL (Enter keeps the old one) / extend by 1 hour |
+| b / s | Boot / shut down the selected simulator. Only unleased simulators; the clone template is never booted, excluded devices ask first, booting respects the budget and the queue, and shutdown asks first. |
+| c | Clean up dead leases (simulator deleted, holder exited, expired) after listing them. Does not slim or delete clones. |
+| / | Search name, model, agent, UDID |
+| f t a | Filter by kind, state (leased / booted / idle / problem), agent. Esc clears all filters. |
+| p, Ctrl-L | Pause auto-refresh, refresh now |
+| ?, q | Help, quit |
+
+Everything goes through the same lock and rules as the CLI, so agents keep working while it is open.
+
+## Lease history
+
+Every lease change is appended to `history.jsonl` next to `leases.json`: `acquired`, `released`, `renewed`, `reclaimed` (expired, process exited, device deleted) and `force-released`. The last 30 days and at most 5000 events are kept. `simlease history` prints them; `--json` gives `[{time, event, agent, udid, name, kind, ttl, pid, heldFor, detail}]`, newest first. The TUI's History view also shows who held devices longest in the last 24 hours.
 
 ### Exit codes
 
@@ -173,6 +211,7 @@ My iPhone                  00008120  iPhone 15 Pro      iOS 18.3  connected  -  
 
 - `~/Library/Application Support/simlease/leases.json` holds leases, clones, the queue and the slim cache. It is guarded by `flock` on `leases.lock` and written atomically.
 - `~/Library/Application Support/simlease/config.json` holds the configuration.
+- `~/Library/Application Support/simlease/history.jsonl` holds the lease history (30 days, at most 5000 events).
 - `$SIMLEASE_HOME` replaces that directory.
 
 Leases are reclaimed when they expire or their owning process exits. The process start time is compared too, so a reused pid is not mistaken for the original.

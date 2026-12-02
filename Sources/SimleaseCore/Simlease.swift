@@ -3,8 +3,12 @@ import Foundation
 /// The lease engine. Every public operation first reclaims expired / orphaned leases.
 public final class Simlease: @unchecked Sendable {
     public static let clonePrefix = "simlease-"
+    /// Agent name of gc's short-lived leases (held while slimming); never shown in history.
+    public static let gcAgent = "simlease-gc"
 
     public let store: LeaseStore
+    /// Lease history (history.jsonl next to leases.json).
+    public let history: HistoryLog
     let sim: SimulatorControl
     let physical: PhysicalDeviceProvider
     let processes: ProcessChecker
@@ -48,6 +52,7 @@ public final class Simlease: @unchecked Sendable {
                 clock: @escaping @Sendable () -> Date = { Date() },
                 config: Config? = nil) {
         self.store = store
+        self.history = HistoryLog(url: store.historyURL)
         self.sim = sim
         self.physical = physical
         self.processes = processes
@@ -56,6 +61,22 @@ public final class Simlease: @unchecked Sendable {
         self.memory = memory
         self.clock = clock
         self.configOverride = config
+    }
+
+    /// Appends to the history log. Call while holding the lease lock. Failures are warnings.
+    func record(_ events: [HistoryEvent]) {
+        let events = events.filter { !Self.isInternal($0.agent) }
+        guard !events.isEmpty else { return }
+        do {
+            try history.append(events, now: clock())
+        } catch {
+            onWarning?("lease history not recorded: \(error)")
+        }
+    }
+
+    func record(_ action: HistoryEvent.Action, _ leases: [Lease], detail: String? = nil) {
+        let now = clock()
+        record(leases.map { HistoryEvent(action, $0, at: now, detail: detail) })
     }
 
     func loadConfig() throws -> Config {
@@ -70,14 +91,20 @@ public final class Simlease: @unchecked Sendable {
     func reap(_ state: inout LeaseState) -> [Lease] {
         let now = clock()
         var removed: [Lease] = []
+        var events: [HistoryEvent] = []
         state.leases.removeAll { lease in
-            var dead = lease.expiresAt <= now
-            if !dead, let pid = lease.pid, !processes.isAlive(pid, startedAt: lease.pidStartedAt) {
-                dead = true
+            var why: String?
+            if lease.expiresAt <= now {
+                why = "expired"
+            } else if let pid = lease.pid, !processes.isAlive(pid, startedAt: lease.pidStartedAt) {
+                why = "process exited"
             }
-            if dead { removed.append(lease) }
-            return dead
+            guard let why else { return false }
+            removed.append(lease)
+            events.append(HistoryEvent(.reclaimed, lease, at: now, detail: why))
+            return true
         }
+        record(events)
         for lease in removed where lease.restoreShutdown == true {
             shutdownIfBooted(lease.udid)
         }
@@ -283,7 +310,7 @@ public final class Simlease: @unchecked Sendable {
                 do {
                     try self.prepare(lease.udid, prepare)
                 } catch {
-                    _ = try? release(udid: lease.udid)
+                    _ = try? release(udid: lease.udid, detail: "boot failed")
                     throw error
                 }
                 return lease
@@ -396,6 +423,7 @@ public final class Simlease: @unchecked Sendable {
                 var l = makeLease(req, udid: udid, name: name, kind: .sim, pidStart: pidStart)
                 if restoreShutdown { l.restoreShutdown = true }
                 state.leases.append(l)
+                record(.acquired, [l])
                 state.idleSince[udid] = nil
                 state.waiters.removeAll { $0.id == waiterID }
                 return .acquired(l, prepare)
@@ -544,6 +572,7 @@ public final class Simlease: @unchecked Sendable {
                 if let owner = leasedBy[d.udid] { throw SimleaseError.alreadyLeased(udid: d.udid, agent: owner) }
                 let l = makeLease(req, udid: d.udid, name: d.name, kind: .device, pidStart: pidStart)
                 state.leases.append(l)
+                record(.acquired, [l])
                 return l
             }
 
@@ -568,6 +597,7 @@ public final class Simlease: @unchecked Sendable {
             }
             let l = makeLease(req, udid: d.udid, name: d.name, kind: .device, pidStart: pidStart)
             state.leases.append(l)
+            record(.acquired, [l])
             return l
         }
     }
@@ -576,13 +606,14 @@ public final class Simlease: @unchecked Sendable {
 
     /// Releases the lease on `udid`. Idempotent: returns nil if it was not leased.
     @discardableResult
-    public func release(udid: String, shutdown: Bool = false) throws -> Lease? {
+    public func release(udid: String, shutdown: Bool = false, detail: String? = nil) throws -> Lease? {
         try store.withLock { state in
             reap(&state)
             guard let idx = state.leases.firstIndex(where: { $0.udid.caseInsensitiveCompare(udid) == .orderedSame }) else {
                 return nil
             }
             let lease = state.leases.remove(at: idx)
+            record(.released, [lease], detail: detail)
             afterRelease([lease], shutdown: shutdown, &state)
             return lease
         }
@@ -595,6 +626,7 @@ public final class Simlease: @unchecked Sendable {
             reap(&state)
             let mine = state.leases.filter { $0.agent == agent }
             state.leases.removeAll { $0.agent == agent }
+            record(.released, mine)
             afterRelease(mine, shutdown: shutdown, &state)
             return mine
         }
@@ -602,7 +634,7 @@ public final class Simlease: @unchecked Sendable {
 
     /// Shuts released simulators down when asked to (or when simlease booted a non-clone for the lease);
     /// otherwise a released clone starts its idle-shutdown clock.
-    private func afterRelease(_ leases: [Lease], shutdown: Bool, _ state: inout LeaseState) {
+    func afterRelease(_ leases: [Lease], shutdown: Bool, _ state: inout LeaseState) {
         for l in leases where l.kind == .sim {
             if shutdown || l.restoreShutdown == true {
                 shutdownIfBooted(l.udid)
@@ -630,6 +662,7 @@ public final class Simlease: @unchecked Sendable {
             let newTTL = ttl ?? state.leases[idx].ttl
             state.leases[idx].ttl = newTTL
             state.leases[idx].expiresAt = clock().addingTimeInterval(newTTL)
+            record(.renewed, [state.leases[idx]])
             return state.leases[idx]
         }
     }
@@ -693,6 +726,7 @@ public final class Simlease: @unchecked Sendable {
             let live = Set(devices.map(\.udid))
             report.deletedDevices = state.leases.filter { $0.kind == .sim && !live.contains($0.udid) }
             state.leases.removeAll { $0.kind == .sim && !live.contains($0.udid) }
+            record(.reclaimed, report.deletedDevices, detail: "device deleted")
             forgetVanished(&state, devices)
             let wantShutdown = shutdownIdle || !state.waiters.isEmpty
             let wantSlim = slim && slimClonesEnabled(config)
@@ -743,7 +777,7 @@ public final class Simlease: @unchecked Sendable {
             // Hold them with a short gc lease so nobody grabs a rebooting device.
             let now = clock()
             for (d, _) in toSlim {
-                state.leases.append(Lease(udid: d.udid, kind: .sim, name: d.name, agent: "simlease-gc", pid: selfPID,
+                state.leases.append(Lease(udid: d.udid, kind: .sim, name: d.name, agent: Self.gcAgent, pid: selfPID,
                                           pidStartedAt: processes.startTime(of: selfPID), startedAt: now,
                                           expiresAt: now.addingTimeInterval(1800), ttl: 1800))
             }
@@ -759,7 +793,7 @@ public final class Simlease: @unchecked Sendable {
                 report.errors.append("simslim on \(d.udid): \(error)")
             }
             _ = try? store.withLock { state in
-                state.leases.removeAll { $0.udid == d.udid && $0.agent == "simlease-gc" }
+                state.leases.removeAll { $0.udid == d.udid && $0.agent == Self.gcAgent }
             }
         }
         return report

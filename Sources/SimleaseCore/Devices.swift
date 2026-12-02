@@ -76,75 +76,96 @@ func runtimeDisplayName(_ runtimeIdentifier: String) -> String {
 
 extension Simlease {
     /// Every simulator (and connected physical device) with its role, slim state, lease and idle countdown.
-    public func devices(_ q: DevicesQuery = DevicesQuery()) throws -> DevicesReport {
+    /// `physicalDevices` replaces the devicectl call (the TUI refreshes physical devices less often).
+    public func devices(_ q: DevicesQuery = DevicesQuery(),
+                        physicalDevices: PhysicalListing? = nil) throws -> DevicesReport {
         let config = try loadConfig()
         let budget = Budget.compute(config: config, resources: resources)
-        var physicalError: String?
-        var physicalDevices: [PhysicalDevice] = []
-        if q.includePhysical {
-            do { physicalDevices = try physical.listDevices() } catch { physicalError = "\(error)" }
-        }
-        let model = q.model.map(normalize)
-        let runtime = q.runtime.map(normalizeRuntime)
-
+        let listing = q.includePhysical ? (physicalDevices ?? listPhysical()) : PhysicalListing(devices: [], error: nil)
         return try store.withLock { state in
             reap(&state)
             let sims = try sim.listDevices()
             forgetVanished(&state, sims)
             refreshSlim(&state, sims)
-            let leases = Dictionary(state.leases.map { ($0.udid, $0) }, uniquingKeysWith: { a, _ in a })
-            let excluded = Set((config.exclude ?? []).map { $0.lowercased() })
-            let templateUDID = (try? resolveTemplate(config, sims))??.udid
-            let clones = Set(state.clones)
-            let shutdownAt = shutdownTimes(state, timeout: idleTimeout())
-            let criteria = Criteria(model: model, runtime: runtime)
-
-            var rows: [DeviceInfo] = []
-            for d in sims where (q.includeUnavailable || d.isAvailable) && criteria.matches(d) {
-                let role: DeviceRole
-                if d.udid == templateUDID { role = .template }
-                else if excluded.contains(d.udid.lowercased()) || excluded.contains(d.name.lowercased()) { role = .excluded }
-                else if clones.contains(d.udid) && d.name.hasPrefix(Self.clonePrefix) { role = .clone }
-                else { role = .normal }
-                let s = slimState(d.udid, state)
-                let lease = leases[d.udid]
-                rows.append(DeviceInfo(kind: .sim, udid: d.udid, name: d.name,
-                                       model: modelName(d.deviceTypeIdentifier),
-                                       runtime: runtimeDisplayName(d.runtimeIdentifier), state: d.state,
-                                       isAvailable: d.isAvailable, slim: s, cost: budget.cost(slim: s == true),
-                                       role: role, leasedBy: lease?.agent, leaseExpiresAt: lease?.expiresAt,
-                                       shutdownAt: lease == nil ? shutdownAt[d.udid] : nil))
-            }
-            // Leases on simulators that were deleted behind simlease's back stay visible until reclaimed.
-            let live = Set(sims.map(\.udid))
-            for l in state.leases where l.kind == .sim && !live.contains(l.udid) {
-                if let model, normalize(l.name) != model { continue }
-                if runtime != nil { continue }
-                rows.append(DeviceInfo(kind: .sim, udid: l.udid, name: l.name, model: "-", runtime: "-",
-                                       state: DeviceInfo.deletedState, isAvailable: false, slim: nil, cost: nil,
-                                       role: .normal, leasedBy: l.agent, leaseExpiresAt: l.expiresAt, shutdownAt: nil))
-            }
-            for p in physicalDevices {
-                let available = p.isAvailable
-                if !q.includeUnavailable && !available { continue }
-                if let model, normalize(p.model) != model && normalize(p.name) != model { continue }
-                if let runtime, normalize("\(p.platform) \(p.osVersion)") != runtime { continue }
-                let lease = leases[p.udid]
-                rows.append(DeviceInfo(kind: .device, udid: p.udid, name: p.name, model: p.model,
-                                       runtime: "\(p.platform) \(p.osVersion)", state: p.displayState,
-                                       isAvailable: available, slim: nil, cost: nil,
-                                       role: excluded.contains(p.udid.lowercased()) || excluded.contains(p.name.lowercased())
-                                           ? .excluded : .normal,
-                                       leasedBy: lease?.agent, leaseExpiresAt: lease?.expiresAt, shutdownAt: nil))
-            }
-            // Simulators by runtime then name, booted ones first within a runtime; physical devices last.
-            rows.sort { a, b in
-                if a.kind != b.kind { return a.kind == .sim }
-                if a.runtime != b.runtime { return a.runtime.compare(b.runtime, options: .numeric) == .orderedDescending }
-                if (a.state == "Booted") != (b.state == "Booted") { return a.state == "Booted" }
-                return a.name.localizedStandardCompare(b.name) == .orderedAscending
-            }
-            return DevicesReport(devices: rows, physicalError: physicalError)
+            let rows = deviceRows(state, sims: sims, physical: listing.devices, q, config: config, budget: budget)
+            return DevicesReport(devices: rows, physicalError: listing.error)
         }
+    }
+
+    /// Lists physical devices; a devicectl failure is returned, not thrown.
+    public func listPhysical() -> PhysicalListing {
+        do { return PhysicalListing(devices: try physical.listDevices(), error: nil) }
+        catch { return PhysicalListing(devices: [], error: "\(error)") }
+    }
+
+    /// Builds the `devices` rows. Call while holding the lock, after reaping.
+    func deviceRows(_ state: LeaseState, sims: [SimDevice], physical physicalDevices: [PhysicalDevice],
+                    _ q: DevicesQuery, config: Config, budget: Budget) -> [DeviceInfo] {
+        let model = q.model.map(normalize)
+        let runtime = q.runtime.map(normalizeRuntime)
+        let leases = Dictionary(state.leases.map { ($0.udid, $0) }, uniquingKeysWith: { a, _ in a })
+        let excluded = Set((config.exclude ?? []).map { $0.lowercased() })
+        let templateUDID = (try? resolveTemplate(config, sims))??.udid
+        let clones = Set(state.clones)
+        let shutdownAt = shutdownTimes(state, timeout: idleTimeout())
+        let criteria = Criteria(model: model, runtime: runtime)
+
+        var rows: [DeviceInfo] = []
+        for d in sims where (q.includeUnavailable || d.isAvailable) && criteria.matches(d) {
+            let role: DeviceRole
+            if d.udid == templateUDID { role = .template }
+            else if excluded.contains(d.udid.lowercased()) || excluded.contains(d.name.lowercased()) { role = .excluded }
+            else if clones.contains(d.udid) && d.name.hasPrefix(Self.clonePrefix) { role = .clone }
+            else { role = .normal }
+            let s = slimState(d.udid, state)
+            let lease = leases[d.udid]
+            rows.append(DeviceInfo(kind: .sim, udid: d.udid, name: d.name,
+                                   model: modelName(d.deviceTypeIdentifier),
+                                   runtime: runtimeDisplayName(d.runtimeIdentifier), state: d.state,
+                                   isAvailable: d.isAvailable, slim: s, cost: budget.cost(slim: s == true),
+                                   role: role, leasedBy: lease?.agent, leaseExpiresAt: lease?.expiresAt,
+                                   shutdownAt: lease == nil ? shutdownAt[d.udid] : nil))
+        }
+        // Leases on simulators that were deleted behind simlease's back stay visible until reclaimed.
+        let live = Set(sims.map(\.udid))
+        for l in state.leases where l.kind == .sim && !live.contains(l.udid) {
+            if let model, normalize(l.name) != model { continue }
+            if runtime != nil { continue }
+            rows.append(DeviceInfo(kind: .sim, udid: l.udid, name: l.name, model: "-", runtime: "-",
+                                   state: DeviceInfo.deletedState, isAvailable: false, slim: nil, cost: nil,
+                                   role: .normal, leasedBy: l.agent, leaseExpiresAt: l.expiresAt, shutdownAt: nil))
+        }
+        for p in physicalDevices {
+            let available = p.isAvailable
+            if !q.includeUnavailable && !available { continue }
+            if let model, normalize(p.model) != model && normalize(p.name) != model { continue }
+            if let runtime, normalize("\(p.platform) \(p.osVersion)") != runtime { continue }
+            let lease = leases[p.udid]
+            rows.append(DeviceInfo(kind: .device, udid: p.udid, name: p.name, model: p.model,
+                                   runtime: "\(p.platform) \(p.osVersion)", state: p.displayState,
+                                   isAvailable: available, slim: nil, cost: nil,
+                                   role: excluded.contains(p.udid.lowercased()) || excluded.contains(p.name.lowercased())
+                                       ? .excluded : .normal,
+                                   leasedBy: lease?.agent, leaseExpiresAt: lease?.expiresAt, shutdownAt: nil))
+        }
+        // Simulators by runtime then name, booted ones first within a runtime; physical devices last.
+        rows.sort { a, b in
+            if a.kind != b.kind { return a.kind == .sim }
+            if a.runtime != b.runtime { return a.runtime.compare(b.runtime, options: .numeric) == .orderedDescending }
+            if (a.state == "Booted") != (b.state == "Booted") { return a.state == "Booted" }
+            return a.name.localizedStandardCompare(b.name) == .orderedAscending
+        }
+        return rows
+    }
+}
+
+/// Physical devices from one devicectl call, or why it failed.
+public struct PhysicalListing: Sendable {
+    public var devices: [PhysicalDevice]
+    public var error: String?
+
+    public init(devices: [PhysicalDevice], error: String?) {
+        self.devices = devices
+        self.error = error
     }
 }

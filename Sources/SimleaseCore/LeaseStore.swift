@@ -9,6 +9,7 @@ public final class LeaseStore: @unchecked Sendable {
     public var stateURL: URL { directory.appendingPathComponent("leases.json") }
     public var lockURL: URL { directory.appendingPathComponent("leases.lock") }
     public var configURL: URL { directory.appendingPathComponent("config.json") }
+    public var historyURL: URL { directory.appendingPathComponent("history.jsonl") }
 
     public init(directory: URL) {
         self.directory = directory

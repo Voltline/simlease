@@ -1,7 +1,7 @@
 import Foundation
 import SimleaseCore
 
-let version = "0.1.1"
+let version = "0.1.2"
 
 let usage = """
 simlease \(version) — lease iOS simulators / devices so concurrent agents don't collide.
@@ -23,6 +23,9 @@ USAGE:
   simlease status [--json]          Budget (and how it is derived), booted simulators (slim/stock, cost), queue.
   simlease gc [--prune-clones] [--shutdown-idle] [--no-slim]
       Reclaims dead leases; slims idle stock simlease clones when simslim is installed.
+  simlease history [--agent X] [--since 24h] [--limit N] [--json]
+      Recent lease events: acquired, released, renewed, reclaimed, force-released.
+  simlease tui                      Interactive view of devices, leases and history (alias: top).
 
 OPTIONS:
   --ttl      90s / 30m / 2h / 1d (default 2h; 12h for `run`)
@@ -37,6 +40,7 @@ Run `simlease <command> --help` for details on one command.
 
 FILES:
   ~/Library/Application Support/simlease/leases.json   (override dir with $SIMLEASE_HOME)
+  ~/Library/Application Support/simlease/history.jsonl  (last 30 days, at most 5000 events)
   ~/Library/Application Support/simlease/config.json
       {"template": "<UDID or name>", "exclude": [...], "maxBooted": 6, "reservedGB": 8, "cpuBudget": 2,
        "cost": {"slimGB": 1.2, "fullGB": 3, "slimCPU": 0.4, "fullCPU": 1}, "slimClones": true,
@@ -183,6 +187,27 @@ let commandHelp: [String: String] = [
       --prune-clones   Delete idle simlease clones
       --shutdown-idle  Shut down idle booted simlease clones (also done while someone is waiting)
     """,
+    "history": """
+    USAGE: simlease history [--agent <name>] [--since 24h] [--limit 50] [--json]
+
+    Lease events, newest first: acquired, released, renewed, reclaimed (expired, process exited,
+    device deleted) and force-released (released by someone else, e.g. from `simlease tui`).
+    Kept in history.jsonl next to leases.json: the last 30 days, at most 5000 events.
+      --agent    Only this agent
+      --since    Only events newer than this (90s / 30m / 24h / 7d)
+      --limit    At most this many events (default 50 without --json, all with --json)
+      --json     [{time, event, agent, udid, name, kind, ttl, pid, heldFor, detail}], newest first
+    """,
+    "tui": """
+    USAGE: simlease tui      (alias: simlease top)
+
+    Full-screen view of devices, leases and history that refreshes every 2 seconds.
+    Needs an interactive terminal. Press ? inside for the keys:
+      1 2 3 / Tab  switch view       r  release (asks before taking a live holder's lease)
+      e / +        renew             b s  boot / shut down an unleased simulator
+      c            clean up dead leases (deleted device, process exited, expired)
+      / f t a      search, kind / state / agent filters      p pause     q quit
+    """,
 ]
 
 func parseAcquire(_ args: Args, defaultTTL: TimeInterval, pid: Int32?) throws -> AcquireRequest {
@@ -298,6 +323,33 @@ func printDevices(_ r: DevicesReport) {
         hintDeleted(r.devices.filter { $0.state == DeviceInfo.deletedState }.count)
     }
     if let e = r.physicalError { warn("physical devices not listed: \(e)") }
+}
+
+func printHistory(_ events: [HistoryEvent]) {
+    if events.isEmpty {
+        print(out.dim("no lease history"))
+        return
+    }
+    let f = DateFormatter()
+    f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+    var rows: [[Cell]] = [["TIME", "EVENT", "AGENT", "DEVICE", "HELD", "DETAIL"].map { Cell($0, out.bold) }]
+    for e in events {
+        let style: (String) -> String
+        switch e.event {
+        case .acquired: style = out.green
+        case .released, .renewed: style = { $0 }
+        case .reclaimed: style = out.yellow
+        case .forceReleased: style = out.red
+        }
+        var detail: [String] = []
+        if let t = e.ttl { detail.append("ttl \(TimeSpan.format(t))") }
+        if let p = e.pid { detail.append("pid \(p)") }
+        if let d = e.detail { detail.append(d) }
+        rows.append([Cell(f.string(from: e.time), out.dim), Cell(e.event.rawValue, style), Cell(e.agent, out.cyan),
+                     Cell(e.name), Cell(e.heldFor.map { TimeSpan.formatElapsed($0) } ?? "-", out.dim),
+                     Cell(detail.joined(separator: ", "), out.dim)])
+    }
+    print(renderTable(rows))
 }
 
 func printStatus(_ r: StatusReport) {
@@ -611,6 +663,38 @@ func main() -> Int32 {
                 print("nothing to clean")
             }
             if !report.errors.isEmpty { return 1 }
+
+        case "history":
+            let args = try Args(rest, valued: ["agent", "since", "limit"], flags: ["json"])
+            guard args.positionals.isEmpty, args.rest.isEmpty else { throw SimleaseError.usage("unexpected arguments") }
+            var since: Date?
+            if let s = args.options["since"] {
+                guard let t = TimeSpan.parse(s) else { throw SimleaseError.usage("bad --since '\(s)' (use 30m, 24h, 7d)") }
+                since = Date().addingTimeInterval(-t)
+            }
+            let json = args.flags.contains("json")
+            var limit: Int? = json ? nil : 50
+            if let l = args.options["limit"] {
+                guard let n = Int(l), n > 0 else { throw SimleaseError.usage("bad --limit '\(l)'") }
+                limit = n
+            }
+            _ = try engine.list()  // reclaims dead leases first, so they show up as events
+            let events = engine.history.query(agent: args.options["agent"], since: since, limit: limit)
+            if json {
+                print(String(decoding: try LeaseStore.encoder.encode(events), as: UTF8.self))
+            } else {
+                printHistory(events)
+            }
+
+        case "tui", "top":
+            let args = try Args(rest, valued: [], flags: [])
+            guard args.positionals.isEmpty, args.rest.isEmpty else { throw SimleaseError.usage("unexpected arguments") }
+            guard isatty(STDIN_FILENO) == 1, isatty(STDOUT_FILENO) == 1 else {
+                throw SimleaseError.usage("simlease tui needs an interactive terminal; use list / devices / status / history in scripts")
+            }
+            engine.onWarning = nil
+            try TUI(engine: engine, version: version, colors: !(env["NO_COLOR"].map { !$0.isEmpty } ?? false)
+                        && colorFlag != .never).run()
 
         case "_idle-reaper":  // internal: started detached by other commands
             try engine.runIdleReaper()
