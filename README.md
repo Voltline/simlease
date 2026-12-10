@@ -18,7 +18,7 @@ simlease is a convention, not an enforcement layer: it does not intercept `xcode
 
 Requirements: macOS 13+, Xcode (`xcrun simctl`; `xcrun devicectl` for physical devices).
 
-> Status: v0.1.1. The state file format may still change.
+> Status: v0.2.0. The state file format may still change.
 
 ## Install
 
@@ -33,7 +33,7 @@ The tap is updated automatically when a stable release is published; `brew upgra
 **From a release** (universal binary for Apple silicon and Intel):
 
 ```bash
-V=0.1.1
+V=0.2.0
 curl -LO https://github.com/Voltline/simlease/releases/download/v$V/simlease-$V-macos-universal.tar.gz
 curl -LO https://github.com/Voltline/simlease/releases/download/v$V/simlease-$V-macos-universal.tar.gz.sha256
 shasum -a 256 -c simlease-$V-macos-universal.tar.gz.sha256
@@ -175,7 +175,7 @@ My iPhone                  00008120  iPhone 15 Pro      iOS 18.3  connected  -  
 `simlease tui` (or `simlease top`) shows every device, lease and recent history event on one screen and refreshes every 2 seconds (physical devices every 10 seconds, in the background). It needs nothing beyond simlease itself and runs only in an interactive terminal; scripts keep using the commands above.
 
 ```
- simlease 0.1.2   booted 2 · est 2.4/8.0 GB · cpu 0.8/2.0 · queue 0 · idle-off 3m          14:02:31
+ simlease 0.2.0   booted 2 · est 2.4/8.0 GB · cpu 0.8/2.0 · queue 0 · idle-off 3m          14:02:31
  [1 Devices]  2 Leases   3 History  kind: all · state: any · agent: any
  ────────────────────────────────────────────────────────────────────────────────────────────────
    NAME                           OS        STATE               SLIM   ROLE      LEASE
