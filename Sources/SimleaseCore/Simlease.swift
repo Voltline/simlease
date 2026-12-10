@@ -505,12 +505,12 @@ public final class Simlease: @unchecked Sendable {
             let criteria: Criteria
             if req.model != nil || req.runtime != nil {
                 criteria = Criteria(model: req.model.map(normalize), runtime: req.runtime.map(normalizeRuntime))
-            } else if config.template != nil {
+            } else if config.template != nil, let t = try? template.get() {
                 // Default to whatever the template is.
-                let t = try template.get()!
                 criteria = Criteria(model: normalize(deviceTypeName(t.deviceTypeIdentifier)),
                                     runtime: normalizeRuntime(runtimeName(t.runtimeIdentifier)))
             } else {
+                // No template, or it is gone: any free iPhone still serves; cloning fails below.
                 criteria = Criteria(model: nil, runtime: nil, iPhoneOnly: true)
             }
 

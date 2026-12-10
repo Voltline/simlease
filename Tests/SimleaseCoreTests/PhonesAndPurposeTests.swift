@@ -139,3 +139,20 @@ final class PhonesAndPurposeTests: XCTestCase {
         XCTAssertNil(DevicectlClient.parseLockState(Data("{}".utf8)))
     }
 }
+
+final class MissingTemplateTests: XCTestCase {
+    func testMissingTemplateStillHandsOutFreeSimulators() throws {
+        let dir = tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let e = Simlease(store: LeaseStore(directory: dir), sim: FakeSimctl([sim("A", "iPhone 18 Pro")]),
+                         physical: FakePhysical(devices: []), processes: FakeProcesses([getpid(): 1]),
+                         resources: FakeResources(), slim: NoSlim(), memory: NoMemory(),
+                         config: Config(template: "GONE"))
+        e.environment = [:]
+        XCTAssertEqual(try e.acquire(AcquireRequest(agent: "t", wait: .noWait)).udid, "A")
+        // Only when it would have to clone does the missing template matter.
+        XCTAssertThrowsError(try e.acquire(AcquireRequest(agent: "t", wait: .noWait))) { error in
+            XCTAssertEqual(error as? SimleaseError, .templateNotFound("GONE"))
+        }
+    }
+}
