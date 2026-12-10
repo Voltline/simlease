@@ -207,7 +207,7 @@ public final class TUI {
         return (overview?.devices ?? []).filter { d in
             guard kindMatches(d.kind) else { return false }
             if let a = agentFilter, d.leasedBy != a { return false }
-            guard matchesSearch([d.name, d.model, d.leasedBy, d.udid]) else { return false }
+            guard matchesSearch([d.name, d.model, d.leasedBy, d.leasePurpose, d.udid]) else { return false }
             switch stateFilter {
             case .any: return true
             case .leased: return d.leasedBy != nil
@@ -791,11 +791,14 @@ public final class TUI {
                 leaseCell = TCell("\(agent) · \(h.rawValue) ⚠", "31")
             } else {
                 let left = (d.leaseExpiresAt ?? now).timeIntervalSince(now)
-                leaseCell = TCell("\(agent) · \(TimeSpan.format(left)) left", left < 600 ? "1;33" : "36")
+                let what = d.leasePurpose.map { " · \($0)" } ?? ""
+                leaseCell = TCell("\(agent)\(what) · \(TimeSpan.format(left)) left", left < 600 ? "1;33" : "36")
             }
         } else if let at = d.shutdownAt {
             let left = at.timeIntervalSince(now)
             leaseCell = TCell("idle · off in \(TimeSpan.formatElapsed(left))", left < 60 ? "1;33" : "33")
+        } else if let until = d.cooldownUntil {
+            leaseCell = TCell("cooling down · \(TimeSpan.formatElapsed(until.timeIntervalSince(now))) left", "33")
         }
         return [TCell(d.name, deleted ? "31" : nil), TCell(d.udid, "2"), TCell(d.runtime == "-" ? "—" : d.runtime, "2"),
                 state, slim, role, leaseCell]
@@ -866,6 +869,10 @@ public final class TUI {
                 }
                 if let c = d.cost { parts.append(String(format: "est. %.1f GB / %.2f cpu when booted", c.gb, c.cpu)) }
                 if let at = d.shutdownAt { parts.append("idle, shuts down in \(TimeSpan.formatElapsed(at.timeIntervalSince(now)))") }
+                if let until = d.cooldownUntil {
+                    parts.append("cooling down, not handed out for \(TimeSpan.formatElapsed(until.timeIntervalSince(now)))")
+                }
+                if let tags = d.tags { parts.append("tags: \(tags.joined(separator: ", "))") }
                 second = parts.joined(separator: " · ")
             }
             return [line(first, "1"), line(second)]
@@ -886,7 +893,7 @@ public final class TUI {
 
     func leaseSummary(_ d: LeaseDetail, now: Date) -> String {
         let l = d.lease
-        var parts = ["leased by \(l.agent)"]
+        var parts = ["leased by \(l.agent)" + (l.purpose.map { " for \($0)" } ?? "")]
         if let p = l.pid { parts.append("pid \(p) (\(d.pidAlive == true ? "alive" : "exited"))") } else { parts.append("no pid") }
         parts.append("since \(when(l.startedAt)) (\(TimeSpan.formatElapsed(now.timeIntervalSince(l.startedAt))) ago)")
         parts.append("expires \(when(l.expiresAt))")

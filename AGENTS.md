@@ -18,8 +18,9 @@ Install: `brew install voltline/tap/simlease` (or see the README). Check with `s
 ```bash
 simlease run --agent NAME [--model "iPhone 16 Pro"] [--runtime iOS-18-4] [--ttl 12h] [--wait 10m|--no-wait] -- CMD ARGS…
 simlease acquire --agent NAME [--model M] [--runtime R] [--udid X] [--device-kind sim|device]
+                 [--purpose "what for"] [--count N] [--tag T] [--require-unlocked]
                  [--ttl 2h] [--pid N] [--wait 10m|--no-wait] [--force]     # stdout: the UDID only
-simlease release UDID [--shutdown]        # idempotent
+simlease release UDID [--shutdown] [--cooldown 20m]   # idempotent; --cooldown rests the device
 simlease release --agent NAME             # everything NAME holds
 simlease renew UDID [--ttl 2h]
 simlease list [--json]                    # active leases
@@ -44,11 +45,16 @@ simlease <command> --help
 | 0 | Success | Continue. |
 | 1 | Unexpected error (simctl failed, corrupt state) | Report stderr to the human; do not retry in a loop. |
 | 2 | Usage error | Fix the arguments (`simlease <cmd> --help`). |
-| 3 | No matching device, no template configured, or the `--udid` device is already leased / template booted | Relax `--model`/`--runtime`, check `simlease devices`, or ask the human to configure a template. For an already-leased `--udid`, pick another device or wait; never take it over. |
+| 3 | No matching device, no template configured, or the `--udid` device is already leased / template booted / cooling down | Relax `--model`/`--runtime`, check `simlease devices`, or ask the human to configure a template. For an already-leased `--udid`, pick another device or wait; never take it over. |
 | 4 | Budget full and `--wait` timed out (or `--no-wait`) | Retry later with a longer `--wait`, or wait without a limit (the default). Do not shut down other simulators to make room. |
 | 5 | `--udid` named the template or an excluded device | Drop `--udid` and let simlease choose. Use `--force` only if a human explicitly asked. |
+| 6 | `--require-unlocked` and the device is locked | Ask the human to unlock the phone (and keep it unlocked), then retry. Do not loop. |
 
-With `simlease run`, a code of 2–5 before your command starts comes from simlease (stderr starts with `simlease:`). Once the command has run, the exit code is the command's own (128+N if killed by signal N).
+- Always pass `--purpose` with what you are doing (e.g. `"unit tests FooTests"`), so humans can see it.
+- Before launching an app on a physical device, lease it with `--require-unlocked`.
+- `--count N` leases N devices all or none; `run --count N` sets `SIMLEASE_UDIDS`.
+
+With `simlease run`, a code of 2–6 before your command starts comes from simlease (stderr starts with `simlease:`). Once the command has run, the exit code is the command's own (128+N if killed by signal N).
 
 ## JSON formats
 

@@ -24,6 +24,8 @@ public struct HistoryEvent: Codable, Equatable, Sendable {
     public var heldFor: TimeInterval?
     /// Reason or extra info, e.g. "expired", "process exited", "device deleted", "by tui".
     public var detail: String?
+    /// The lease's purpose, if it gave one.
+    public var purpose: String?
 
     public init(time: Date, event: Action, agent: String, udid: String, name: String, kind: DeviceKind,
                 ttl: TimeInterval? = nil, pid: Int32? = nil, heldFor: TimeInterval? = nil, detail: String? = nil) {
@@ -44,6 +46,7 @@ public struct HistoryEvent: Codable, Equatable, Sendable {
         self.init(time: now, event: event, agent: lease.agent, udid: lease.udid, name: lease.name, kind: lease.kind,
                   ttl: ends ? nil : lease.ttl, pid: event == .acquired ? lease.pid : nil,
                   heldFor: ends ? max(0, now.timeIntervalSince(lease.startedAt)) : nil, detail: detail)
+        purpose = lease.purpose
     }
 }
 

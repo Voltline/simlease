@@ -24,6 +24,8 @@ public struct Lease: Codable, Equatable, Sendable {
     public var restoreShutdown: Bool?
     /// Report-only (never stored): the simulator no longer exists. `simlease gc` reclaims such leases.
     public var deviceMissing: Bool?
+    /// What the lease is for, e.g. "eval smoke run-12"; shown next to the agent.
+    public var purpose: String?
 
     public init(udid: String, kind: DeviceKind, name: String, agent: String,
                 pid: Int32?, pidStartedAt: Double?, startedAt: Date, expiresAt: Date, ttl: TimeInterval) {
@@ -55,6 +57,8 @@ public struct LeaseState: Codable, Equatable, Sendable {
     public var idleSince: [String: Date] = [:]
     /// The background `simlease _idle-reaper` process, if one is running.
     public var idleReaper: ProcessRef?
+    /// Devices resting after a lease released with `--cooldown`: not handed out before this time.
+    public var cooldownUntil: [String: Date] = [:]
 
     public init(leases: [Lease] = [], clones: [String] = [], waiters: [Waiter] = []) {
         self.leases = leases
@@ -62,7 +66,9 @@ public struct LeaseState: Codable, Equatable, Sendable {
         self.waiters = waiters
     }
 
-    enum CodingKeys: String, CodingKey { case version, leases, clones, waiters, slim, slimScannedAt, idleSince, idleReaper }
+    enum CodingKeys: String, CodingKey {
+        case version, leases, clones, waiters, slim, slimScannedAt, idleSince, idleReaper, cooldownUntil
+    }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -74,6 +80,7 @@ public struct LeaseState: Codable, Equatable, Sendable {
         slimScannedAt = try c.decodeIfPresent(Date.self, forKey: .slimScannedAt)
         idleSince = try c.decodeIfPresent([String: Date].self, forKey: .idleSince) ?? [:]
         idleReaper = try c.decodeIfPresent(ProcessRef.self, forKey: .idleReaper)
+        cooldownUntil = try c.decodeIfPresent([String: Date].self, forKey: .cooldownUntil) ?? [:]
     }
 }
 
@@ -128,13 +135,16 @@ public struct Config: Codable, Equatable, Sendable {
     /// How long a released simlease clone stays booted before it is shut down: "3m", "90s", …;
     /// "0" / "never" / JSON null = never. Absent = 3 minutes. `$SIMLEASE_IDLE_SHUTDOWN` overrides it.
     public var idleShutdown: String?
+    /// Labels per device (UDID or exact name), e.g. {"<UDID>": ["long-eval"]}; `acquire --tag` picks by them.
+    public var tags: [String: [String]]?
 
     public static let defaultIdleShutdown: TimeInterval = 180
 
     public init(template: String? = nil, exclude: [String]? = nil, maxBooted: Int? = nil,
                 cost: CostConfig? = nil, reservedGB: Double? = nil, cpuBudget: Double? = nil, slimClones: Bool? = nil,
-                idleShutdown: String? = nil) {
+                idleShutdown: String? = nil, tags: [String: [String]]? = nil) {
         self.idleShutdown = idleShutdown
+        self.tags = tags
         self.template = template
         self.exclude = exclude
         self.maxBooted = maxBooted
@@ -145,7 +155,7 @@ public struct Config: Codable, Equatable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case template, exclude, maxBooted, cost, reservedGB, cpuBudget, slimClones, idleShutdown
+        case template, exclude, maxBooted, cost, reservedGB, cpuBudget, slimClones, idleShutdown, tags
     }
 
     public init(from decoder: Decoder) throws {
@@ -157,6 +167,7 @@ public struct Config: Codable, Equatable, Sendable {
         reservedGB = try c.decodeIfPresent(Double.self, forKey: .reservedGB)
         cpuBudget = try c.decodeIfPresent(Double.self, forKey: .cpuBudget)
         slimClones = try c.decodeIfPresent(Bool.self, forKey: .slimClones)
+        tags = try c.decodeIfPresent([String: [String]].self, forKey: .tags)
         // Explicit null means "never"; a bare number means seconds.
         if c.contains(.idleShutdown) {
             if try c.decodeNil(forKey: .idleShutdown) {
@@ -179,6 +190,16 @@ public struct Config: Codable, Equatable, Sendable {
             throw SimleaseError.usage("bad idleShutdown '\(raw)' (use 3m, 90s, 1h, or never)")
         }
         return t
+    }
+
+    /// The tags of a device, matched by UDID or exact name (case-insensitive).
+    public func tags(udid: String, name: String) -> Set<String> {
+        var out: Set<String> = []
+        for (key, values) in tags ?? [:]
+        where key.caseInsensitiveCompare(udid) == .orderedSame || key.caseInsensitiveCompare(name) == .orderedSame {
+            out.formUnion(values.map { $0.lowercased() })
+        }
+        return out
     }
 
     public static func load(from url: URL) throws -> Config {
@@ -292,10 +313,20 @@ public struct AcquireRequest: Sendable {
     public var wait: WaitPolicy
     /// Allow `udid` to name the clone template or an excluded device.
     public var force: Bool
+    /// Stored on the lease and in history.
+    public var purpose: String?
+    /// Only devices carrying this tag in config `tags`. Ignored with `udid`.
+    public var tag: String?
+    /// Physical devices: skip (or, with `udid`, refuse) a device whose screen is locked.
+    public var requireUnlocked: Bool
 
     public init(agent: String, model: String? = nil, runtime: String? = nil, kind: DeviceKind = .sim,
                 udid: String? = nil, ttl: TimeInterval = 2 * 3600, pid: Int32? = nil,
-                wait: WaitPolicy = .wait(timeout: nil), force: Bool = false) {
+                wait: WaitPolicy = .wait(timeout: nil), force: Bool = false,
+                purpose: String? = nil, tag: String? = nil, requireUnlocked: Bool = false) {
+        self.purpose = purpose
+        self.tag = tag
+        self.requireUnlocked = requireUnlocked
         self.wait = wait
         self.force = force
         self.agent = agent
@@ -333,6 +364,8 @@ public enum SimleaseError: Error, CustomStringConvertible, Equatable {
     case atCapacity(String)
     case capacityTimeout(String)
     case protectedDevice(String)
+    case deviceLocked(String)
+    case coolingDown(String)
 
     public var description: String {
         switch self {
@@ -359,6 +392,8 @@ public enum SimleaseError: Error, CustomStringConvertible, Equatable {
         case .atCapacity(let m): return "simulator limit reached: \(m)"
         case .capacityTimeout(let m): return "gave up waiting for a simulator slot: \(m)"
         case .protectedDevice(let m): return m
+        case .deviceLocked(let m): return m
+        case .coolingDown(let m): return m
         }
     }
 
@@ -366,9 +401,10 @@ public enum SimleaseError: Error, CustomStringConvertible, Equatable {
     public var exitCode: Int32 {
         switch self {
         case .usage: return 2
-        case .noDeviceAvailable, .noTemplate, .deviceNotFound, .alreadyLeased, .templateBooted: return 3
+        case .noDeviceAvailable, .noTemplate, .deviceNotFound, .alreadyLeased, .templateBooted, .coolingDown: return 3
         case .atCapacity, .capacityTimeout: return 4
         case .protectedDevice: return 5
+        case .deviceLocked: return 6
         default: return 1
         }
     }

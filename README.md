@@ -91,6 +91,7 @@ simlease status    # budget, booted simulators, queue
 | `cost` | Estimated cost per booted simulator: `{"slimGB":1.2,"slimCPU":0.4,"fullGB":3.0,"fullCPU":1.0}`. Any field may be omitted. | the values shown |
 | `maxBooted` | Optional hard cap on the number of booted simulators, on top of the budget. | none |
 | `slimClones` | Slim new clones with simslim when it is installed. | `true` |
+| `tags` | Labels per device (UDID or exact name), for `acquire --tag`: `{"<UDID>": ["long-eval"]}`. | none |
 
 ## How devices are chosen
 
@@ -101,6 +102,15 @@ simlease status    # budget, booted simulators, queue
 Simulators deleted outside simlease (for example by a cleanup tool) disappear from every listing and are never handed out. When only the device folder is removed, CoreSimulator keeps reporting the simulator until it restarts; simlease checks the folder and treats such a simulator as deleted. A lease left on a deleted simulator shows as `deleted` in `simlease devices` and `(device deleted)` in `simlease list`; `simlease gc` reclaims it.
 
 Physical devices: `--device-kind device` leases a device listed by `xcrun devicectl`. simlease only records the lease; nothing is installed or rebooted. A paired device counts as available whether it is cabled (`connected`) or reachable over Wi-Fi (`available (paired)`, the tunnel opens on demand); cabled devices are preferred. Unpaired or unreachable devices are skipped and only listed with `simlease devices --all`.
+
+- `--require-unlocked` reads the device's lock state first (`devicectl device info lockState`). A locked device is skipped; with `--udid`, or when every match is locked, acquire exits 6. Use it before anything that launches an app, which fails on a locked phone.
+- `release --cooldown 20m` (or `run --cooldown 20m`) rests a device after a long benchmark, so a hot phone is not handed straight to the next run. A resting device is skipped; naming it with `--udid` waits until the rest ends (bounded by `--wait`; `--no-wait` exits 3). `simlease devices` shows how long is left. Cooldown applies to physical devices.
+
+## Purpose, several devices, tags
+
+- `--purpose "eval smoke run-12"` says what a lease is for. It is shown next to the agent in `list`, `devices`, `history` and the TUI.
+- `--count N` leases N devices at once, all or none: if one cannot be had, the others are released again. `acquire` prints one UDID per line; `run` sets `SIMLEASE_UDIDS` (space-separated) and `SIMLEASE_UDID` (the first).
+- `--tag T` picks only devices tagged `T` in config, e.g. `"tags": {"<UDID or name>": ["long-eval"]}`. Matching is case-insensitive; a tagged request never clones a new simulator.
 
 ## Resource budget and queueing
 
@@ -137,8 +147,8 @@ A released clone stays booted so the next caller gets it instantly. After `idleS
 | Command | What it does |
 | --- | --- |
 | `simlease run --agent A [acquire options] -- CMD…` | Lease a device, run `CMD` with `SIMLEASE_UDID` set, and release when it exits. The exit code is `CMD`'s. |
-| `simlease acquire --agent A [--model M] [--runtime R] [--udid X] [--device-kind sim\|device] [--ttl 2h] [--pid N] [--wait 10m\|--no-wait] [--force]` | Lease a device; prints only the UDID. `--pid` ties the lease to a process. |
-| `simlease release <udid> \| --agent A [--shutdown]` | End a lease (idempotent). |
+| `simlease acquire --agent A [--model M] [--runtime R] [--udid X] [--device-kind sim\|device] [--ttl 2h] [--pid N] [--wait 10m\|--no-wait] [--force] [--purpose P] [--count N] [--tag T] [--require-unlocked]` | Lease a device; prints only the UDID (one per line with `--count`). `--pid` ties the lease to a process. |
+| `simlease release <udid> \| --agent A [--shutdown] [--cooldown 20m]` | End a lease (idempotent). `--cooldown` rests the device. |
 | `simlease renew <udid> [--ttl 2h]` | Extend a lease. |
 | `simlease list [--json]` | Active leases. |
 | `simlease devices [--model M] [--runtime R] [--all] [--no-physical] [--json]` | Every available simulator and device: model, OS, state, slim/cost, role, lease, idle countdown. |
@@ -194,7 +204,7 @@ Everything goes through the same lock and rules as the CLI, so agents keep worki
 
 ## Lease history
 
-Every lease change is appended to `history.jsonl` next to `leases.json`: `acquired`, `released`, `renewed`, `reclaimed` (expired, process exited, device deleted) and `force-released`. The last 30 days and at most 5000 events are kept. `simlease history` prints them; `--json` gives `[{time, event, agent, udid, name, kind, ttl, pid, heldFor, detail}]`, newest first. The TUI's History view also shows who held devices longest in the last 24 hours.
+Every lease change is appended to `history.jsonl` next to `leases.json`: `acquired`, `released`, `renewed`, `reclaimed` (expired, process exited, device deleted) and `force-released`. The last 30 days and at most 5000 events are kept. `simlease history` prints them; `--json` gives `[{time, event, agent, udid, name, kind, ttl, pid, heldFor, detail, purpose}]`, newest first. The TUI's History view also shows who held devices longest in the last 24 hours.
 
 ### Exit codes
 
@@ -203,9 +213,10 @@ Every lease change is appended to `history.jsonl` next to `leases.json`: `acquir
 | 0 | Success |
 | 1 | Other error (simctl failed, corrupt state, …) |
 | 2 | Usage error |
-| 3 | No matching device, no template configured, device already leased, or template booted |
+| 3 | No matching device, no template configured, device already leased, template booted, or the device is cooling down |
 | 4 | Budget full and the wait timed out, or `--no-wait` |
 | 5 | `--udid` names the template or an excluded device (add `--force`) |
+| 6 | `--require-unlocked` and the device is locked (or every match is) |
 
 ## Files
 

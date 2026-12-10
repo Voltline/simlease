@@ -9,13 +9,16 @@ simlease \(version) — lease iOS simulators / devices so concurrent agents don'
 USAGE:
   simlease acquire --agent <name> [--model "iPhone 18 Pro"] [--runtime iOS-27-3]
                    [--device-kind sim|device] [--udid X] [--ttl 2h] [--pid N]
-                   [--wait 10m | --no-wait]
-      Prints only the UDID on stdout. Exit 3 when nothing matches / no template,
+                   [--wait 10m | --no-wait] [--purpose TEXT] [--count N] [--tag T]
+                   [--require-unlocked]
+      Prints only the UDID on stdout (one per line with --count). Exit 3 when nothing matches / no template,
       exit 4 when the simulator budget is full and waiting timed out (or --no-wait).
       New clones are slimmed with `simslim on` when simslim is installed.
   simlease run --agent <name> [acquire options] -- <command> [args...]
       Leases a device, runs the command with SIMLEASE_UDID set, releases on exit (also on Ctrl-C).
-  simlease release <udid> | --agent <name>  [--shutdown]
+      With --count N, SIMLEASE_UDIDS holds all of them (space-separated). --cooldown D rests the
+      devices for D after the command exits.
+  simlease release <udid> | --agent <name>  [--shutdown] [--cooldown 20m]
   simlease renew <udid> [--ttl 2h]
   simlease list [--json]
   simlease devices [--model M] [--runtime R] [--all] [--no-physical] [--json]
@@ -33,6 +36,10 @@ OPTIONS:
   --wait     Max time to wait when the simulator limit is reached (default: wait forever, FIFO)
   --no-wait  Exit 4 immediately when the limit is reached
   --force    Let --udid name the clone template / an excluded device (otherwise exit 5)
+  --purpose  What the lease is for; shown in list, devices, history and the TUI
+  --count    Lease N devices at once, all or none
+  --tag      Only devices with this tag in config "tags"
+  --require-unlocked  Physical devices: skip locked ones; with --udid, exit 6 if it is locked
   --color    auto|always|never (any command; default auto: only on a terminal, off with NO_COLOR,
              TERM=dumb or SIMLEASE_COLOR=never). acquire's UDID and --json are never colored.
 
@@ -44,8 +51,9 @@ FILES:
   ~/Library/Application Support/simlease/config.json
       {"template": "<UDID or name>", "exclude": [...], "maxBooted": 6, "reservedGB": 8, "cpuBudget": 2,
        "cost": {"slimGB": 1.2, "fullGB": 3, "slimCPU": 0.4, "fullCPU": 1}, "slimClones": true,
-       "idleShutdown": "3m"}      (idle clones shut down after this; "never" to keep them booted;
+       "idleShutdown": "3m",      (idle clones shut down after this; "never" to keep them booted;
                                    $SIMLEASE_IDLE_SHUTDOWN overrides)
+       "tags": {"<UDID or name>": ["long-eval"]}}
 """
 
 func fail(_ message: String, code: Int32 = 1) -> Never {
@@ -97,8 +105,9 @@ struct Args {
     }
 }
 
-let acquireOptions: Set<String> = ["agent", "model", "runtime", "device-kind", "udid", "ttl", "pid", "wait"]
-let acquireFlags: Set<String> = ["no-wait", "force"]
+let acquireOptions: Set<String> = ["agent", "model", "runtime", "device-kind", "udid", "ttl", "pid", "wait",
+                                   "purpose", "count", "tag"]
+let acquireFlags: Set<String> = ["no-wait", "force", "require-unlocked"]
 
 let acquireOptionHelp = """
   --agent <name>         Who holds the lease (required)
@@ -114,6 +123,13 @@ let acquireOptionHelp = """
   --pid <pid>            Reclaim the lease as soon as this process exits
   --wait <dur>           Max time to wait when the simulator budget is full (default: forever)
   --no-wait              Exit 4 immediately when the budget is full
+  --purpose <text>       What the lease is for, e.g. "eval smoke run-12"; shown next to the agent
+  --count <n>            Lease n devices at once, all or none (not with --udid)
+  --tag <tag>            Only devices with this tag in config "tags" (never clones a new simulator)
+  --require-unlocked     Physical devices: skip locked ones (exit 6 if all are locked);
+                         with --udid, exit 6 if that one is locked
+Physical devices resting after `release --cooldown` are skipped; with --udid, acquire waits for
+the rest to end (bounded by --wait; exit 3 with --no-wait).
 """
 
 let commandHelp: [String: String] = [
@@ -121,8 +137,8 @@ let commandHelp: [String: String] = [
     USAGE: simlease acquire --agent <name> [options]
 
     Leases a simulator (boots or clones one if needed) or a physical device and prints only its UDID.
-    Exit codes: 2 usage, 3 nothing matches / no template, 4 budget full (timeout or --no-wait),
-    5 --udid names a protected device.
+    Exit codes: 2 usage, 3 nothing matches / no template / cooling down, 4 budget full (timeout or
+    --no-wait), 5 --udid names a protected device, 6 the device is locked (--require-unlocked).
 
     \(acquireOptionHelp)
     """,
@@ -135,8 +151,11 @@ let commandHelp: [String: String] = [
     \(acquireOptionHelp)
     """,
     "release": """
-    USAGE: simlease release <udid> [--shutdown]
-           simlease release --agent <name> [--shutdown]
+    USAGE: simlease release <udid> [--shutdown] [--cooldown 20m]
+           simlease release --agent <name> [--shutdown] [--cooldown 20m]
+
+    --cooldown rests the device: nothing gets it until the time is up (e.g. a phone that ran
+    a long benchmark and is hot).
 
     Ends a lease (idempotent). --shutdown also shuts the simulator down. Devices simlease booted
     for the lease that are not simlease clones (e.g. the template) are always shut down again.
@@ -241,7 +260,25 @@ func parseAcquire(_ args: Args, defaultTTL: TimeInterval, pid: Int32?) throws ->
     }
     return AcquireRequest(agent: agent, model: args.options["model"], runtime: args.options["runtime"],
                           kind: kind, udid: args.options["udid"], ttl: ttl, pid: leasePID, wait: wait,
-                          force: args.flags.contains("force"))
+                          force: args.flags.contains("force"), purpose: args.options["purpose"],
+                          tag: args.options["tag"], requireUnlocked: args.flags.contains("require-unlocked"))
+}
+
+func parseCount(_ args: Args) throws -> Int {
+    guard let c = args.options["count"] else { return 1 }
+    guard let n = Int(c), n >= 1 else { throw SimleaseError.usage("bad --count '\(c)'") }
+    return n
+}
+
+func parseCooldown(_ args: Args) throws -> TimeInterval? {
+    guard let c = args.options["cooldown"] else { return nil }
+    guard let t = TimeSpan.parse(c) else { throw SimleaseError.usage("bad --cooldown '\(c)' (use 10m, 1h)") }
+    return t
+}
+
+/// "'agent'" or "'agent' (purpose)".
+func holder(_ agent: String, _ purpose: String?) -> String {
+    "'\(agent)'" + (purpose.map { " (\($0))" } ?? "")
 }
 
 /// Color for stdout / stderr, each decided for its own stream (see Style.resolve).
@@ -259,7 +296,8 @@ func printTable(_ leases: [Lease]) {
     var rows: [[Cell]] = [["UDID", "KIND", "AGENT", "PID", "EXPIRES IN", "NAME"].map { Cell($0, out.bold) }]
     for l in leases {
         let left = l.expiresAt.timeIntervalSince(now)
-        rows.append([Cell(l.udid, out.dim), Cell(l.kind.rawValue, out.dim), Cell(l.agent, out.cyan),
+        rows.append([Cell(l.udid, out.dim), Cell(l.kind.rawValue, out.dim),
+                     Cell(l.agent + (l.purpose.map { " (\($0))" } ?? ""), out.cyan),
                      Cell(l.pid.map(String.init) ?? "-", out.dim),
                      Cell(TimeSpan.format(left), left < soon ? out.boldYellow : { $0 }),
                      l.deviceMissing == true ? Cell("\(l.name) (device deleted)", out.red) : Cell(l.name)])
@@ -290,11 +328,13 @@ func printDevices(_ r: DevicesReport) {
             var lease = Cell("-", out.dim)
             if let agent = d.leasedBy {
                 let left = d.leaseExpiresAt?.timeIntervalSince(now)
-                let text = "'\(agent)'" + (left.map { ", expires in \(TimeSpan.format($0))" } ?? "")
+                let text = holder(agent, d.leasePurpose) + (left.map { ", expires in \(TimeSpan.format($0))" } ?? "")
                 lease = Cell(text, (left ?? .infinity) < soon ? out.boldYellow : out.cyan)
             } else if let at = d.shutdownAt {
                 let left = at.timeIntervalSince(now)
                 lease = Cell("idle, shuts down in \(TimeSpan.formatElapsed(left))", left < 60 ? out.boldYellow : out.yellow)
+            } else if let until = d.cooldownUntil {
+                lease = Cell("cooling down, \(TimeSpan.formatElapsed(until.timeIntervalSince(now))) left", out.yellow)
             }
             let state: Cell
             if d.state == DeviceInfo.deletedState {
@@ -311,7 +351,7 @@ func printDevices(_ r: DevicesReport) {
             let role: Cell
             switch (d.kind, d.role) {
             case (.device, .excluded): role = Cell("device, excluded", out.magenta)
-            case (.device, _): role = Cell("device")
+            case (.device, _): role = Cell("device" + (d.tags.map { " [\($0.joined(separator: ","))]" } ?? ""))
             case (_, .template), (_, .excluded): role = Cell(d.role.rawValue, out.magenta)
             case (_, .clone): role = Cell("clone")
             case (_, .normal): role = Cell("normal", out.dim)
@@ -344,6 +384,7 @@ func printHistory(_ events: [HistoryEvent]) {
         var detail: [String] = []
         if let t = e.ttl { detail.append("ttl \(TimeSpan.format(t))") }
         if let p = e.pid { detail.append("pid \(p)") }
+        if let p = e.purpose { detail.append(p) }
         if let d = e.detail { detail.append(d) }
         rows.append([Cell(f.string(from: e.time), out.dim), Cell(e.event.rawValue, style), Cell(e.agent, out.cyan),
                      Cell(e.name), Cell(e.heldFor.map { TimeSpan.formatElapsed($0) } ?? "-", out.dim),
@@ -410,11 +451,13 @@ let forwardHandler: @convention(c) (Int32, UnsafeMutablePointer<__siginfo>?, Uns
 func runCommand(_ engine: Simlease, _ args: Args) throws -> Int32 {
     guard !args.rest.isEmpty else { throw SimleaseError.usage("run needs a command after --") }
     let req = try parseAcquire(args, defaultTTL: 12 * 3600, pid: getpid())
+    let cooldown = try parseCooldown(args)
 
     // Signals keep their default action while waiting/booting, so Ctrl-C aborts the wait.
     // If we die before releasing, the lease is bound to our pid and gets reclaimed.
-    let lease = try engine.acquire(req)
-    note("\(err.green("leased")) \(lease.udid) (\(lease.name)) for '\(lease.agent)'")
+    let leases = try engine.acquire(req, count: try parseCount(args))
+    let lease = leases[0]
+    for l in leases { note("\(err.green("leased")) \(l.udid) (\(l.name)) for '\(l.agent)'") }
     spawnIdleReaperIfNeeded(engine)  // shuts the clone down later even if this process is killed
 
     var sa = sigaction()
@@ -425,6 +468,7 @@ func runCommand(_ engine: Simlease, _ args: Args) throws -> Int32 {
 
     var env = ProcessInfo.processInfo.environment
     env["SIMLEASE_UDID"] = lease.udid
+    env["SIMLEASE_UDIDS"] = leases.map(\.udid).joined(separator: " ")
     let argv: [UnsafeMutablePointer<CChar>?] = args.rest.map { strdup($0) } + [nil]
     let envp: [UnsafeMutablePointer<CChar>?] = env.map { strdup("\($0.key)=\($0.value)") } + [nil]
     defer {
@@ -435,7 +479,7 @@ func runCommand(_ engine: Simlease, _ args: Args) throws -> Int32 {
     var pid = pid_t()
     let rc = posix_spawnp(&pid, args.rest[0], nil, nil, argv, envp)
     guard rc == 0 else {
-        _ = try? engine.release(udid: lease.udid)
+        for l in leases { _ = try? engine.release(udid: l.udid) }
         throw SimleaseError.commandFailed("cannot run \(args.rest[0]): \(String(cString: strerror(rc)))")
     }
     childPID = pid
@@ -446,13 +490,15 @@ func runCommand(_ engine: Simlease, _ args: Args) throws -> Int32 {
     }
     childPID = 0
 
-    do {
-        try engine.release(udid: lease.udid)
-        note("released \(lease.udid)")
-        spawnIdleReaperIfNeeded(engine)
-    } catch {
-        note("failed to release \(lease.udid): \(error)")
+    for l in leases {
+        do {
+            try engine.release(udid: l.udid, cooldown: cooldown)
+            note("released \(l.udid)" + (cooldown.map { ", cooling down for \(TimeSpan.format($0))" } ?? ""))
+        } catch {
+            note("failed to release \(l.udid): \(error)")
+        }
     }
+    spawnIdleReaperIfNeeded(engine)
 
     // Decode wait status (WIFEXITED / WTERMSIG macros are not imported into Swift).
     let termSig = status & 0x7f
@@ -575,28 +621,29 @@ func main() -> Int32 {
         case "acquire":
             let args = try Args(rest, valued: acquireOptions, flags: acquireFlags)
             guard args.positionals.isEmpty, args.rest.isEmpty else { throw SimleaseError.usage("unexpected arguments") }
-            let lease = try engine.acquire(try parseAcquire(args, defaultTTL: 2 * 3600, pid: nil))
-            print(lease.udid)
+            let leases = try engine.acquire(try parseAcquire(args, defaultTTL: 2 * 3600, pid: nil), count: try parseCount(args))
+            for lease in leases { print(lease.udid) }
 
         case "run":
-            let args = try Args(rest, valued: acquireOptions, flags: acquireFlags)
+            let args = try Args(rest, valued: acquireOptions.union(["cooldown"]), flags: acquireFlags)
             guard args.positionals.isEmpty else {
                 throw SimleaseError.usage("put the command after --, e.g. simlease run --agent x -- xcodebuild ...")
             }
             return try runCommand(engine, args)
 
         case "release":
-            let args = try Args(rest, valued: ["agent"], flags: ["shutdown"])
+            let args = try Args(rest, valued: ["agent", "cooldown"], flags: ["shutdown"])
             let shutdown = args.flags.contains("shutdown")
+            let cooldown = try parseCooldown(args)
             if let agent = args.options["agent"] {
                 guard args.positionals.isEmpty else { throw SimleaseError.usage("give either <udid> or --agent, not both") }
-                let released = try engine.release(agent: agent, shutdown: shutdown)
+                let released = try engine.release(agent: agent, shutdown: shutdown, cooldown: cooldown)
                 if released.isEmpty { note("'\(agent)' holds no leases") }
                 for l in released { note("released \(l.udid) (\(l.name))") }
             } else {
                 guard args.positionals.count == 1 else { throw SimleaseError.usage("usage: simlease release <udid> | --agent <name>") }
                 let udid = args.positionals[0]
-                if let l = try engine.release(udid: udid, shutdown: shutdown) {
+                if let l = try engine.release(udid: udid, shutdown: shutdown, cooldown: cooldown) {
                     note("released \(l.udid) (\(l.name), was '\(l.agent)')")
                 } else {
                     note("\(udid) was not leased")

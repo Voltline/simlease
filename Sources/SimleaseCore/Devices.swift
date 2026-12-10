@@ -31,6 +31,12 @@ public struct DeviceInfo: Codable, Sendable, Equatable {
     public var role: DeviceRole
     public var leasedBy: String?
     public var leaseExpiresAt: Date?
+    /// The lease's purpose, if it gave one.
+    public var leasePurpose: String?
+    /// Resting after `release --cooldown` until then; not handed out before.
+    public var cooldownUntil: Date?
+    /// Labels from config `tags`.
+    public var tags: [String]?
     /// Idle simlease clones: when `idleShutdown` will shut it down.
     public var shutdownAt: Date?
 }
@@ -109,6 +115,13 @@ extension Simlease {
         let clones = Set(state.clones)
         let shutdownAt = shutdownTimes(state, timeout: idleTimeout())
         let criteria = Criteria(model: model, runtime: runtime)
+        let now = clock()
+        func extras(_ row: inout DeviceInfo) {
+            row.leasePurpose = leases[row.udid]?.purpose
+            row.cooldownUntil = state.cooldownUntil[row.udid].flatMap { $0 > now ? $0 : nil }
+            let t = config.tags(udid: row.udid, name: row.name).sorted()
+            row.tags = t.isEmpty ? nil : t
+        }
 
         var rows: [DeviceInfo] = []
         for d in sims where (q.includeUnavailable || d.isAvailable) && criteria.matches(d) {
@@ -125,6 +138,7 @@ extension Simlease {
                                    isAvailable: d.isAvailable, slim: s, cost: budget.cost(slim: s == true),
                                    role: role, leasedBy: lease?.agent, leaseExpiresAt: lease?.expiresAt,
                                    shutdownAt: lease == nil ? shutdownAt[d.udid] : nil))
+            extras(&rows[rows.count - 1])
         }
         // Leases on simulators that were deleted behind simlease's back stay visible until reclaimed.
         let live = Set(sims.map(\.udid))
@@ -147,6 +161,7 @@ extension Simlease {
                                    role: excluded.contains(p.udid.lowercased()) || excluded.contains(p.name.lowercased())
                                        ? .excluded : .normal,
                                    leasedBy: lease?.agent, leaseExpiresAt: lease?.expiresAt, shutdownAt: nil))
+            extras(&rows[rows.count - 1])
         }
         // Simulators by runtime then name, booted ones first within a runtime; physical devices last.
         rows.sort { a, b in

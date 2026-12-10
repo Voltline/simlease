@@ -68,7 +68,9 @@ final class FakeSimctl: SimulatorControl, @unchecked Sendable {
 
 struct FakePhysical: PhysicalDeviceProvider {
     var devices: [PhysicalDevice]
+    var locked: Set<String> = []
     func listDevices() throws -> [PhysicalDevice] { devices }
+    func isLocked(_ udid: String) -> Bool? { locked.contains(udid) }
 }
 
 /// Processes are "alive" when present in the map; value is the start time.

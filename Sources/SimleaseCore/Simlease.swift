@@ -112,6 +112,7 @@ public final class Simlease: @unchecked Sendable {
             now.timeIntervalSince(w.lastSeen) > staleWaiterAfter || !processes.isAlive(w.pid, startedAt: w.pidStartedAt)
         }
         if let r = state.idleReaper, !processes.isAlive(r.pid, startedAt: r.pidStartedAt) { state.idleReaper = nil }
+        state.cooldownUntil = state.cooldownUntil.filter { $0.value > now }
         lastIdleShutdowns = reapIdle(&state, timeout: idleTimeout())
         return removed
     }
@@ -266,10 +267,26 @@ public final class Simlease: @unchecked Sendable {
         }
     }
 
+    /// Leases `count` devices for one request, all or none: if one cannot be had, the others are released.
+    public func acquire(_ req: AcquireRequest, count: Int) throws -> [Lease] {
+        guard count >= 1 else { throw SimleaseError.usage("--count must be at least 1") }
+        if count > 1, req.udid != nil { throw SimleaseError.usage("--count and --udid cannot be combined") }
+        var got: [Lease] = []
+        do {
+            for _ in 0..<count { got.append(try acquire(req)) }
+            return got
+        } catch {
+            for l in got { _ = try? release(udid: l.udid, detail: "rolled back: --count \(count) not met") }
+            throw error
+        }
+    }
+
     private func makeLease(_ req: AcquireRequest, udid: String, name: String, kind: DeviceKind, pidStart: Double?) -> Lease {
         let now = clock()
-        return Lease(udid: udid, kind: kind, name: name, agent: req.agent, pid: req.pid, pidStartedAt: pidStart,
-                     startedAt: now, expiresAt: now.addingTimeInterval(req.ttl), ttl: req.ttl)
+        var lease = Lease(udid: udid, kind: kind, name: name, agent: req.agent, pid: req.pid, pidStartedAt: pidStart,
+                          startedAt: now, expiresAt: now.addingTimeInterval(req.ttl), ttl: req.ttl)
+        lease.purpose = req.purpose.flatMap { $0.isEmpty ? nil : $0 }
+        return lease
     }
 
     /// What to do with a device after it is leased, outside the lock.
@@ -497,8 +514,10 @@ public final class Simlease: @unchecked Sendable {
                 criteria = Criteria(model: nil, runtime: nil, iPhoneOnly: true)
             }
 
+            let wantedTag = req.tag?.lowercased()
             let candidates = devices.filter { d in
                 d.isAvailable
+                    && (wantedTag.map { config.tags(udid: d.udid, name: d.name).contains($0) } ?? true)
                     && leasedBy[d.udid] == nil
                     && d.udid != templateUDID
                     && !isExcluded(d)
@@ -526,6 +545,10 @@ public final class Simlease: @unchecked Sendable {
                 return take(d.udid, d.name, prep, restoreShutdown: !isOurClone(d))
             }
 
+            // Clones carry no tags, so a tagged request never clones.
+            if let tag = req.tag {
+                throw SimleaseError.noDeviceAvailable("no unleased simulator has tag '\(tag)' (config tags)")
+            }
             guard config.template != nil else { throw SimleaseError.noTemplate(configPath: store.configURL.path) }
             let t = try template.get()!
             guard criteria.matches(t) else {
@@ -559,46 +582,97 @@ public final class Simlease: @unchecked Sendable {
             waiting: state.waiters.count, ahead: ahead, simslim: slimmer.isAvailable)
     }
 
+    /// Leases a physical device. Devices resting after `release --cooldown` are skipped; naming one with
+    /// `udid` waits for the rest to end, as long as `wait` allows. With `requireUnlocked`, a device whose
+    /// screen is locked is let go again and the next one tried; the lock is read outside the lease lock.
     private func acquirePhysical(_ req: AcquireRequest, pidStart: Double?) throws -> Lease {
-        try store.withLock { state in
-            reap(&state)
-            let devices = try physical.listDevices()
-            let leasedBy = Dictionary(state.leases.map { ($0.udid, $0.agent) }, uniquingKeysWith: { a, _ in a })
-
-            if let udid = req.udid {
-                guard let d = devices.first(where: { $0.udid.caseInsensitiveCompare(udid) == .orderedSame }) else {
-                    throw SimleaseError.deviceNotFound(udid)
+        let started = clock()
+        var lastReport: Date?
+        var lockedNames: [String] = []
+        var skip: Set<String> = []
+        while true {
+            let picked: Result<Lease, SimleaseError> = try store.withLock { state in
+                reap(&state)
+                let devices = try physical.listDevices()
+                let leasedBy = Dictionary(state.leases.map { ($0.udid, $0.agent) }, uniquingKeysWith: { a, _ in a })
+                let now = clock()
+                func resting(_ udid: String) -> Date? { state.cooldownUntil[udid].flatMap { $0 > now ? $0 : nil } }
+                func take(_ d: PhysicalDevice) -> Result<Lease, SimleaseError> {
+                    let l = makeLease(req, udid: d.udid, name: d.name, kind: .device, pidStart: pidStart)
+                    state.leases.append(l)
+                    record(.acquired, [l])
+                    return .success(l)
                 }
-                if let owner = leasedBy[d.udid] { throw SimleaseError.alreadyLeased(udid: d.udid, agent: owner) }
-                let l = makeLease(req, udid: d.udid, name: d.name, kind: .device, pidStart: pidStart)
-                state.leases.append(l)
-                record(.acquired, [l])
-                return l
+
+                if let udid = req.udid {
+                    guard let d = devices.first(where: { $0.udid.caseInsensitiveCompare(udid) == .orderedSame }) else {
+                        throw SimleaseError.deviceNotFound(udid)
+                    }
+                    if let owner = leasedBy[d.udid] { throw SimleaseError.alreadyLeased(udid: d.udid, agent: owner) }
+                    if let until = resting(d.udid) {
+                        let left = TimeSpan.formatElapsed(until.timeIntervalSince(now))
+                        return .failure(.coolingDown("\(d.name) is cooling down for another \(left)"))
+                    }
+                    return take(d)
+                }
+
+                let model = req.model.map(normalize)
+                let runtime = req.runtime.map(normalizeRuntime)
+                let wantedTag = req.tag?.lowercased()
+                let config = try loadConfig()
+                let matching = devices.filter { d in
+                    guard leasedBy[d.udid] == nil, d.isAvailable, !skip.contains(d.udid) else { return false }
+                    if let model {
+                        guard normalize(d.model) == model || normalize(d.name) == model else { return false }
+                    } else {
+                        guard d.platform == "iOS" || d.platform == "iPadOS" else { return false }
+                    }
+                    if let runtime {
+                        guard normalizeRuntime("\(d.platform)-\(d.osVersion)") == runtime else { return false }
+                    }
+                    if let wantedTag, !config.tags(udid: d.udid, name: d.name).contains(wantedTag) { return false }
+                    return true
+                }
+                let candidates = matching.filter { resting($0.udid) == nil }
+                    .sorted { ($0.isConnected ? 0 : 1) < ($1.isConnected ? 0 : 1) }
+                if let d = candidates.first { return take(d) }
+
+                var why = "no unleased physical device matches"
+                    + (req.model.map { " model '\($0)'" } ?? "") + (req.tag.map { " tag '\($0)'" } ?? "")
+                let cooling = matching.compactMap { d in resting(d.udid).map { (d.name, $0) } }
+                if !cooling.isEmpty {
+                    why += "; cooling down: " + cooling.map {
+                        "\($0.0) (\(TimeSpan.formatElapsed($0.1.timeIntervalSince(now))) left)"
+                    }.joined(separator: ", ")
+                }
+                if !lockedNames.isEmpty {
+                    why += "; locked: " + lockedNames.joined(separator: ", ")
+                    if cooling.isEmpty { return .failure(.deviceLocked(why + ". Unlock one and retry.")) }
+                }
+                return .failure(.noDeviceAvailable(why))
             }
-
-            let model = req.model.map(normalize)
-            let runtime = req.runtime.map(normalizeRuntime)
-            let candidates = devices.filter { d in
-                guard leasedBy[d.udid] == nil, d.isAvailable else { return false }
-                if let model {
-                    guard normalize(d.model) == model || normalize(d.name) == model else { return false }
-                } else {
-                    guard d.platform == "iOS" || d.platform == "iPadOS" else { return false }
+            switch picked {
+            case .success(let lease):
+                guard req.requireUnlocked, physical.isLocked(lease.udid) == true else { return lease }
+                _ = try? release(udid: lease.udid, detail: "device locked")
+                if req.udid != nil {
+                    throw SimleaseError.deviceLocked("\(lease.name) is locked. Unlock it, keep it unlocked, and retry.")
                 }
-                if let runtime {
-                    guard normalizeRuntime("\(d.platform)-\(d.osVersion)") == runtime else { return false }
+                lockedNames.append(lease.name)
+                skip.insert(lease.udid)
+            case .failure(.coolingDown(let message)):
+                let waited = clock().timeIntervalSince(started)
+                guard case .wait(let timeout) = req.wait, timeout.map({ waited < $0 }) ?? true else {
+                    throw SimleaseError.coolingDown(message)
                 }
-                return true
-            }.sorted { ($0.isConnected ? 0 : 1) < ($1.isConnected ? 0 : 1) }
-
-            guard let d = candidates.first else {
-                throw SimleaseError.noDeviceAvailable("no unleased physical device matches"
-                                                      + (req.model.map { " model '\($0)'" } ?? ""))
+                if lastReport.map({ clock().timeIntervalSince($0) >= reportInterval }) ?? true {
+                    onWarning?("\(message); waiting")
+                    lastReport = clock()
+                }
+                sleeper(pollInterval)
+            case .failure(let error):
+                throw error
             }
-            let l = makeLease(req, udid: d.udid, name: d.name, kind: .device, pidStart: pidStart)
-            state.leases.append(l)
-            record(.acquired, [l])
-            return l
         }
     }
 
@@ -606,13 +680,15 @@ public final class Simlease: @unchecked Sendable {
 
     /// Releases the lease on `udid`. Idempotent: returns nil if it was not leased.
     @discardableResult
-    public func release(udid: String, shutdown: Bool = false, detail: String? = nil) throws -> Lease? {
+    public func release(udid: String, shutdown: Bool = false, detail: String? = nil,
+                        cooldown: TimeInterval? = nil) throws -> Lease? {
         try store.withLock { state in
             reap(&state)
             guard let idx = state.leases.firstIndex(where: { $0.udid.caseInsensitiveCompare(udid) == .orderedSame }) else {
                 return nil
             }
             let lease = state.leases.remove(at: idx)
+            if let cooldown, cooldown > 0 { state.cooldownUntil[lease.udid] = clock().addingTimeInterval(cooldown) }
             record(.released, [lease], detail: detail)
             afterRelease([lease], shutdown: shutdown, &state)
             return lease
@@ -621,10 +697,13 @@ public final class Simlease: @unchecked Sendable {
 
     /// Releases every lease held by `agent`.
     @discardableResult
-    public func release(agent: String, shutdown: Bool = false) throws -> [Lease] {
+    public func release(agent: String, shutdown: Bool = false, cooldown: TimeInterval? = nil) throws -> [Lease] {
         try store.withLock { state in
             reap(&state)
             let mine = state.leases.filter { $0.agent == agent }
+            if let cooldown, cooldown > 0 {
+                for l in mine { state.cooldownUntil[l.udid] = clock().addingTimeInterval(cooldown) }
+            }
             state.leases.removeAll { $0.agent == agent }
             record(.released, mine)
             afterRelease(mine, shutdown: shutdown, &state)

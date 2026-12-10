@@ -14,6 +14,12 @@ public protocol SimulatorControl: Sendable {
 /// Physical devices from `xcrun devicectl`. Tests inject a fake.
 public protocol PhysicalDeviceProvider: Sendable {
     func listDevices() throws -> [PhysicalDevice]
+    /// true when the screen is locked (a passcode is needed now), nil when it cannot be read.
+    func isLocked(_ udid: String) -> Bool?
+}
+
+extension PhysicalDeviceProvider {
+    public func isLocked(_ udid: String) -> Bool? { nil }
 }
 
 // MARK: - Real implementations
@@ -102,6 +108,23 @@ public struct DevicectlClient: PhysicalDeviceProvider {
         _ = try Shell.xcrun(["devicectl", "list", "devices", "--quiet", "--json-output", tmp.path])
         let data = try Data(contentsOf: tmp)
         return try Self.parse(data)
+    }
+
+    public func isLocked(_ udid: String) -> Bool? {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("simlease-lock-\(getpid())-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        guard (try? Shell.xcrun(["devicectl", "device", "info", "lockState", "--device", udid,
+                                 "--quiet", "--json-output", tmp.path])) != nil,
+              let data = try? Data(contentsOf: tmp) else { return nil }
+        return Self.parseLockState(data)
+    }
+
+    /// `devicectl device info lockState --json-output`: `result.passcodeRequired` is true while locked.
+    public static func parseLockState(_ data: Data) -> Bool? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let result = root["result"] as? [String: Any] else { return nil }
+        return result["passcodeRequired"] as? Bool
     }
 
     /// Parses `devicectl list devices --json-output`; keeps only physical devices.

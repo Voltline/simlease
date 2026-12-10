@@ -103,7 +103,8 @@ simlease 克隆的模拟器在租约结束后（release、租约过期、持有�
 ```bash
 # 租一台模拟器，stdout 只输出 UDID。
 # 退出码：用法错误 2；没有匹配设备、没配模板或设备已被租用 3；
-#         预算不够且等待超时（或 --no-wait）4；--udid 指定了模板或排除设备（未加 --force）5
+#         预算不够且等待超时（或 --no-wait）4；--udid 指定了模板或排除设备（未加 --force）5；
+#         --require-unlocked 时设备锁屏 6。冷却中的设备也返回 3
 UDID=$(simlease acquire --agent claude --model "iPhone 16 Pro" --runtime iOS-18-4 --ttl 2h)
 
 # 指定 UDID，或者租真机（真机只登记租约，不会启动设备）
@@ -111,6 +112,15 @@ simlease acquire --agent gemini --udid 1234ABCD-...      # 模板/排除设备�
 simlease acquire --agent claude --device-kind device --model "iPhone 16 Pro Max"
 # 已配对的真机插线（connected）或只连 Wi-Fi（available (paired)，用到时自动建立连接）都能租，优先插线的；
 # 未配对或不在线的真机不会分配，只在 simlease devices --all 里显示
+
+# 写明用途（list、devices、history、tui 里显示在 agent 旁边）；一次租多台（要么全租到，要么一台都不租）
+simlease acquire --agent eval --purpose "eval smoke run-12" --device-kind device --count 2
+# 按配置里的标签挑设备："tags": {"<UDID 或名称>": ["long-eval"]}；带标签的请求不会克隆新模拟器
+simlease acquire --agent eval --device-kind device --tag long-eval
+# 真机：先检查锁屏，锁着就跳过（指定 --udid 或全部锁着时退出码 6）
+simlease acquire --agent eval --device-kind device --udid 0000…-… --require-unlocked
+# 冷却：长时间测评后让手机休息，期间不分配；指定 --udid 会等到冷却结束（受 --wait 限制，--no-wait 返回 3）
+simlease release 0000…-… --cooldown 20m
 
 # 绑定进程：该进程退出后，租约自动回收
 simlease acquire --agent ci --pid $$
